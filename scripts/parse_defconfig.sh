@@ -44,6 +44,19 @@ export KCONFIG_CONFIG="${2:-$BUILDROOT_DIR/output/$BOARD/.config}"
 
 echo "Parsing defconfig: $DEFCONFIG"
 
+# Force override: remove old .config to ensure defconfig takes full effect
+if [ -f "$KCONFIG_CONFIG" ]; then
+	echo "Removing old config: $KCONFIG_CONFIG"
+	rm -f "$KCONFIG_CONFIG"
+fi
+
+# Also remove .config.orig to avoid diff warning in mk-buildroot.sh
+KCONFIG_CONFIG_DIR="$(dirname "$KCONFIG_CONFIG")"
+if [ -f "$KCONFIG_CONFIG_DIR/.config.orig" ]; then
+	echo "Removing old config.orig: $KCONFIG_CONFIG_DIR/.config.orig"
+	rm -f "$KCONFIG_CONFIG_DIR/.config.orig"
+fi
+
 "$SCRIPT_DIR/merge_config.sh" -m -O "$(dirname $KCONFIG_CONFIG)" \
 	$(extract_config "$DEFCONFIG")
 
