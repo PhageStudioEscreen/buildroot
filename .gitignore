@@ -13,3 +13,6 @@
 *.rej
 *~
 *.pyc
+
+# pgs demo assets (game ROMs / theme videos, not for VCS)
+board/rockchip/rk3506/pgs-overlay/userdata/
