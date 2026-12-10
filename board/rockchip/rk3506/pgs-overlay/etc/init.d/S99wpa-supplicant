@@ -1,0 +1,76 @@
+#!/bin/sh
+
+WLAN_IFACE="wlan0"
+WPA_CONF="/etc/wpa_supplicant.conf"
+WPA_LOG="/tmp/wpa_supplicant.log"
+UDHCPC_LOG="/tmp/wlan0_udhcpc.log"
+
+wait_wlan0_ready() {
+    retry=0
+    while [ "$retry" -lt 10 ]; do
+        if ifconfig -a | grep -q "^$WLAN_IFACE"; then
+            return 0
+        fi
+
+        echo "[S99wpa-supplicant] $WLAN_IFACE not found, retry $((retry + 1))/10"
+        sleep 1
+        retry=$((retry + 1))
+    done
+
+    return 1
+}
+
+has_saved_network() {
+    [ -f "$WPA_CONF" ] && grep -q '^[[:space:]]*network={[[:space:]]*$' "$WPA_CONF"
+}
+
+stop_services() {
+    killall udhcpc 2>/dev/null
+    killall wpa_supplicant 2>/dev/null
+}
+
+case "$1" in
+  start)
+    echo "[S99wpa-supplicant] starting wifi"
+
+    if ! wait_wlan0_ready; then
+      echo "[S99wpa-supplicant] $WLAN_IFACE is not ready"
+      exit 1
+    fi
+
+    if ! has_saved_network; then
+      echo "[S99wpa-supplicant] no saved wifi network, skip startup"
+      exit 0
+    fi
+
+    stop_services
+    ifconfig "$WLAN_IFACE" up
+    wpa_supplicant -B -i "$WLAN_IFACE" -c "$WPA_CONF" > "$WPA_LOG" 2>&1
+    if [ $? -ne 0 ]; then
+      echo "[S99wpa-supplicant] failed to start wpa_supplicant"
+      exit 1
+    fi
+
+    sleep 2
+    udhcpc -i "$WLAN_IFACE" -b > "$UDHCPC_LOG" 2>&1
+    ;;
+
+  stop)
+    stop_services
+    ifconfig "$WLAN_IFACE" down
+    ;;
+
+  restart)
+    stop_services
+    ifconfig "$WLAN_IFACE" down 2>/dev/null
+    sleep 1
+    exec "$0" start
+    ;;
+
+  *)
+    echo "Usage: $0 {start|stop|restart}" >&2
+    exit 1
+    ;;
+esac
+exit 0
+
