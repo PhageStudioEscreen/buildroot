@@ -4,6 +4,10 @@ menu "Hardware Platforms"
 	source "package/rockchip/Config.in"
 endmenu
 
+menu "Phage Studio applications"
+	source "package/pgs-escreen/Config.in"
+endmenu
+
 	source "package/busybox/Config.in"
 	source "package/skeleton/Config.in"
 	source "package/skeleton-custom/Config.in"
