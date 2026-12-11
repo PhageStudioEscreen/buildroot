@@ -14,4 +14,9 @@ for i in "${SH_LV_DEMO}" "${SH_ASYNC_COMMIT}" ; do
 done
 
 # async-commit need first
-mv $TARGET/etc/init.d/pre_init/S05async-commit.sh $TARGET/etc/init.d/pre_init/S00async-commit.sh
+# Guard the rename so that incremental rebuilds stay idempotent: after the
+# first run the file is already at pre_init/S00async-commit.sh and no longer
+# matches the S* glob above, making the unconditional mv fail under `set -e`.
+if [ -f $TARGET/etc/init.d/pre_init/S05async-commit.sh ]; then
+        mv $TARGET/etc/init.d/pre_init/S05async-commit.sh $TARGET/etc/init.d/pre_init/S00async-commit.sh
+fi
