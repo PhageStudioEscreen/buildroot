@@ -1,0 +1,195 @@
+#!/bin/sh
+
+# setup configfs for ADB/MTP/RNDIS only
+# BusyBox/ash-friendly implementation (no bash-only features)
+
+# Default feature switches (overridden by /etc/.usb_config)
+ADB_EN=on
+MTP_EN=off
+RNDIS_EN=on
+
+USB_ATTRIBUTE=0x409
+USB_GROUP=rockchip
+USB_SKELETON=b.1
+
+CONFIGFS_DIR=/sys/kernel/config
+USB_CONFIGFS_DIR=${CONFIGFS_DIR}/usb_gadget/${USB_GROUP}
+USB_STRINGS_DIR=${USB_CONFIGFS_DIR}/strings/${USB_ATTRIBUTE}
+USB_FUNCTIONS_DIR=${USB_CONFIGFS_DIR}/functions
+USB_CONFIGS_DIR=${USB_CONFIGFS_DIR}/configs/${USB_SKELETON}
+
+USB_CONFIG_FILE=/etc/.usb_config
+
+test_write() {
+	[ -e "$2" ] && echo "$1" > "$2"
+}
+
+function_init() {
+	mkdir -p ${USB_FUNCTIONS_DIR}/ffs.adb
+	mkdir -p ${USB_FUNCTIONS_DIR}/mtp.0
+	mkdir -p ${USB_FUNCTIONS_DIR}/rndis.0
+}
+
+mounted_configfs() {
+	grep -qs "^configfs" /proc/filesystems && grep -qs "${CONFIGFS_DIR} configfs" /proc/mounts
+}
+
+configfs_init() {
+	mkdir -p /dev/usb-ffs
+	mounted_configfs || mount -t configfs none ${CONFIGFS_DIR}
+
+	mkdir -p ${USB_CONFIGFS_DIR}
+	echo 0x5053 > ${USB_CONFIGFS_DIR}/idVendor
+	echo 0xBF53 > ${USB_CONFIGFS_DIR}/idProduct
+	echo 0x0100 > ${USB_CONFIGFS_DIR}/bcdDevice
+	echo 0x0200 > ${USB_CONFIGFS_DIR}/bcdUSB
+
+	mkdir -p ${USB_STRINGS_DIR}
+	SERIAL=$(grep -m1 Serial /proc/cpuinfo | awk '{print $3}')
+	[ -z "$SERIAL" ] && SERIAL=0123456789ABCDEF
+	echo "$SERIAL" > ${USB_STRINGS_DIR}/serialnumber
+
+	MANUFACTURER=$(cat /proc/device-tree/model 2>/dev/null | awk '{print $1}')
+	PRODUCT=$(cat /proc/device-tree/model 2>/dev/null | cut -d ' ' -f2-)
+	[ -z "$MANUFACTURER" ] && MANUFACTURER=PhageStudio
+	[ -z "$PRODUCT" ] && PRODUCT=ESCREEN
+	echo "$MANUFACTURER" > ${USB_STRINGS_DIR}/manufacturer
+	echo "$PRODUCT" > ${USB_STRINGS_DIR}/product
+
+	function_init
+
+	mkdir -p ${USB_CONFIGS_DIR}
+	mkdir -p ${USB_CONFIGS_DIR}/strings/${USB_ATTRIBUTE}
+
+	echo 0x1 > ${USB_CONFIGFS_DIR}/os_desc/b_vendor_code
+	echo "MSFT100" > ${USB_CONFIGFS_DIR}/os_desc/qw_sign
+	echo 100 > ${USB_CONFIGS_DIR}/MaxPower
+	ln -sf ${USB_CONFIGS_DIR} ${USB_CONFIGFS_DIR}/os_desc/${USB_SKELETON}
+}
+
+ensure_strings() {
+	mkdir -p ${USB_STRINGS_DIR}
+	SERIAL=$(grep -m1 Serial /proc/cpuinfo | awk '{print $3}')
+	[ -z "$SERIAL" ] && SERIAL=0123456789ABCDEF
+	echo "$SERIAL" > ${USB_STRINGS_DIR}/serialnumber
+
+	MANUFACTURER=$(cat /proc/device-tree/model 2>/dev/null | awk '{print $1}')
+	PRODUCT=$(cat /proc/device-tree/model 2>/dev/null | cut -d ' ' -f2-)
+	[ -z "$MANUFACTURER" ] && MANUFACTURER=PhageStudio
+	[ -z "$PRODUCT" ] && PRODUCT=ESCREEN
+	echo "$MANUFACTURER" > ${USB_STRINGS_DIR}/manufacturer
+	echo "$PRODUCT" > ${USB_STRINGS_DIR}/product
+}
+
+make_config_string() {
+	tmp=$CONFIG_STRING
+	if [ -n "$CONFIG_STRING" ]; then
+		CONFIG_STRING=${tmp}_${1}
+	else
+		CONFIG_STRING=$1
+	fi
+}
+
+parse_parameter() {
+	NAME=$(echo "$1" | awk -F "=" '{print $1}')
+	VAR=$(echo "$1" | awk -F "=" '{print $2}')
+
+	case "$NAME" in
+		# no-op for VID/PID; fixed values are used
+	esac
+}
+
+parameter_init() {
+	while read line; do
+		case "$line" in
+			usb_mtp_en)
+				MTP_EN=on; make_config_string mtp ;;
+			usb_adb_en)
+				ADB_EN=on; make_config_string adb ;;
+			usb_rndis_en)
+				RNDIS_EN=on; make_config_string rndis ;;
+			*)
+				[ -n "$line" ] && parse_parameter "$line" ;;
+		esac
+	done < "$USB_CONFIG_FILE"
+
+	# PID is fixed to 0xBF53; no dynamic mapping
+}
+
+use_os_desc() {
+	if [ "$MTP_EN" = on ]; then
+		echo "MTP" > ${USB_FUNCTIONS_DIR}/mtp.0/os_desc/interface.MTP/compatible_id
+		echo 1 > ${USB_CONFIGFS_DIR}/os_desc/use
+	fi
+}
+
+pre_run_binary() {
+	if [ "$ADB_EN" = on ]; then
+		mkdir -p /dev/usb-ffs/adb
+		mount -o uid=2000,gid=2000 -t functionfs adb /dev/usb-ffs/adb 2>/dev/null
+		start-stop-daemon --start --quiet --background --exec /usr/bin/adbd
+	fi
+}
+
+syslink_function() {
+	ln -sf ${USB_FUNCTIONS_DIR}/$1 ${USB_CONFIGS_DIR}/f${USB_FUNCTIONS_CNT}
+	USB_FUNCTIONS_CNT=$((USB_FUNCTIONS_CNT+1))
+}
+
+bind_functions() {
+	USB_FUNCTIONS_CNT=1
+
+	[ "$RNDIS_EN" = on ] && syslink_function rndis.0
+	[ "$MTP_EN" = on ] && syslink_function mtp.0
+	[ "$ADB_EN" = on ] && syslink_function ffs.adb
+
+	echo ${CONFIG_STRING} > ${USB_CONFIGS_DIR}/strings/${USB_ATTRIBUTE}/configuration
+}
+
+run_binary() {
+	if [ "$MTP_EN" = on ]; then
+		start-stop-daemon --start --quiet --background --exec /usr/bin/mtp-server
+	fi
+}
+
+program_kill() {
+	P_PID=$(ps | grep "$1" | grep -v grep | awk '{print $1}')
+	[ -z "$P_PID" ] || kill -9 "$P_PID"
+}
+
+usb_device_stop() {
+	echo "none" > ${USB_CONFIGFS_DIR}/UDC 2>/dev/null
+	program_kill adbd
+	program_kill mtp-server
+	ls ${USB_CONFIGS_DIR} 2>/dev/null | grep -E '^f[0-9]+' | xargs -r -I {} rm -f ${USB_CONFIGS_DIR}/{}
+}
+
+case "$1" in
+	start)
+		ifconfig lo up
+		parameter_init
+		[ -d ${USB_CONFIGFS_DIR} ] || configfs_init
+		ensure_strings
+		use_os_desc
+		bind_functions
+		pre_run_binary
+		sleep 1
+		UDC=$(ls /sys/class/udc/ | awk 'NR==1{print $1}')
+		echo "$UDC" > ${USB_CONFIGFS_DIR}/UDC
+		run_binary
+		;;
+	stop)
+		usb_device_stop
+		;;
+	restart|reload)
+		usb_device_stop
+		sleep 1
+		$0 start
+		;;
+	*)
+		echo "Usage: [start|stop|restart]" >&2
+		exit 3
+		;;
+esac
+
+exit 0
