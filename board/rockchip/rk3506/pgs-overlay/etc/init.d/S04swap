@@ -1,0 +1,61 @@
+#!/bin/sh
+set -e
+
+# The PGS rootfs is shared with the TF-card based EScreen 2.29.
+[ "$(tr -d '\000' < /proc/device-tree/model)" = "PhageStudio EScreen 1.91" ] || exit 0
+
+swapfile=/userdata/.escreen.swap
+# 128 MiB usable plus one 4 KiB page for the Linux swap header.
+size_kib=$((128 * 1024 + 4))
+size_bytes=$((size_kib * 1024))
+
+swap_active() {
+    awk -v path="$swapfile" '$1 == path { found = 1 } END { exit !found }' /proc/swaps
+}
+
+case "$1" in
+    start)
+        swap_active && exit 0
+
+        # S00mountall mounts and grows userdata. Never fall back to rootfs.
+        if ! grep -q ' /userdata ext4 rw[, ]' /proc/mounts; then
+            echo "Swap skipped: /userdata is not mounted read-write" >&2
+            exit 1
+        fi
+
+        if [ ! -e "$swapfile" ] && [ ! -L "$swapfile" ]; then
+            avail=$(df -Pk /userdata | awk 'NR == 2 { print $4 }')
+            if [ "${avail:-0}" -lt "$size_kib" ]; then
+                echo "Swap skipped: insufficient space on /userdata" >&2
+                exit 1
+            fi
+
+            # Publish only a fully allocated, formatted file.
+            umask 077
+            tmp=$(mktemp "$swapfile.XXXXXX")
+            trap 'rm -f "$tmp"' EXIT
+            fallocate -l "$size_bytes" "$tmp"
+            mkswap "$tmp"
+            # A concurrent creator must not replace an existing swap file.
+            ln -T "$tmp" "$swapfile"
+            rm -f "$tmp"
+            trap - EXIT
+        fi
+
+        if [ -z "$(find "$swapfile" -maxdepth 0 -type f -user 0 -perm 600 -size "${size_bytes}c")" ]; then
+            echo "Swap skipped: unexpected owner, mode, type or size for $swapfile" >&2
+            exit 1
+        fi
+        swapon "$swapfile"
+        echo "Enabled 128 MiB swap on $swapfile"
+        ;;
+    stop)
+        if swap_active; then
+            swapoff "$swapfile"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop}" >&2
+        exit 1
+        ;;
+esac
