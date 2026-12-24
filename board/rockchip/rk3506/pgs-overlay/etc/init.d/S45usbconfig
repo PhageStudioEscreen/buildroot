@@ -90,30 +90,25 @@ make_config_string() {
 	fi
 }
 
-parse_parameter() {
-	NAME=$(echo "$1" | awk -F "=" '{print $1}')
-	VAR=$(echo "$1" | awk -F "=" '{print $2}')
-
-	case "$NAME" in
-		# no-op for VID/PID; fixed values are used
-	esac
-}
-
 parameter_init() {
-	while read line; do
-		case "$line" in
-			usb_mtp_en)
-				MTP_EN=on; make_config_string mtp ;;
-			usb_adb_en)
-				ADB_EN=on; make_config_string adb ;;
-			usb_rndis_en)
-				RNDIS_EN=on; make_config_string rndis ;;
-			*)
-				[ -n "$line" ] && parse_parameter "$line" ;;
-		esac
-	done < "$USB_CONFIG_FILE"
-
-	# PID is fixed to 0xBF53; no dynamic mapping
+	# Do not try to create configuration on a read-only root filesystem.
+	CONFIG_STRING=
+	if [ -f "$USB_CONFIG_FILE" ]; then
+		ADB_EN=off
+		MTP_EN=off
+		RNDIS_EN=off
+		while IFS= read -r line || [ -n "$line" ]; do
+			case "$line" in
+				usb_mtp_en) MTP_EN=on ;;
+				usb_adb_en) ADB_EN=on ;;
+				usb_rndis_en) RNDIS_EN=on ;;
+			esac
+		done < "$USB_CONFIG_FILE" || return 1
+	fi
+	[ "$RNDIS_EN" = on ] && make_config_string rndis
+	[ "$MTP_EN" = on ] && make_config_string mtp
+	[ "$ADB_EN" = on ] && make_config_string adb
+	[ -n "$CONFIG_STRING" ]
 }
 
 use_os_desc() {
@@ -129,6 +124,29 @@ pre_run_binary() {
 		mount -o uid=2000,gid=2000 -t functionfs adb /dev/usb-ffs/adb 2>/dev/null
 		start-stop-daemon --start --quiet --background --exec /usr/bin/adbd
 	fi
+}
+
+# S03 may still be loading dwc2. Wait for enumeration and retry binding
+# while FunctionFS becomes ready. Never claim success for an empty UDC.
+bind_udc() {
+	i=0
+	while [ "$i" -lt 30 ]; do
+		for controller in /sys/class/udc/*; do
+			[ -e "$controller" ] || continue
+			name=${controller##*/}
+			if [ "$(cat "$USB_CONFIGFS_DIR/UDC" 2>/dev/null)" = "$name" ]; then
+				return 0
+			fi
+			if echo "$name" 2>/dev/null > "$USB_CONFIGFS_DIR/UDC" &&
+			   [ "$(cat "$USB_CONFIGFS_DIR/UDC" 2>/dev/null)" = "$name" ]; then
+				return 0
+			fi
+		done
+		i=$((i + 1))
+		sleep 1
+	done
+	echo "USB gadget: no controller could be bound" >&2
+	return 1
 }
 
 syslink_function() {
@@ -167,15 +185,13 @@ usb_device_stop() {
 case "$1" in
 	start)
 		ifconfig lo up
-		parameter_init
+		parameter_init || { echo "No USB functions configured" >&2; exit 1; }
 		[ -d ${USB_CONFIGFS_DIR} ] || configfs_init
 		ensure_strings
 		use_os_desc
 		bind_functions
 		pre_run_binary
-		sleep 1
-		UDC=$(ls /sys/class/udc/ | awk 'NR==1{print $1}')
-		echo "$UDC" > ${USB_CONFIGFS_DIR}/UDC
+		bind_udc || exit 1
 		run_binary
 		;;
 	stop)
@@ -184,7 +200,7 @@ case "$1" in
 	restart|reload)
 		usb_device_stop
 		sleep 1
-		$0 start
+		exec "$0" start
 		;;
 	*)
 		echo "Usage: [start|stop|restart]" >&2
