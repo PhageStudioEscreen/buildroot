@@ -4,13 +4,16 @@
 #
 ################################################################################
 
-JPEG_TURBO_VERSION = 2.1.5
+# PhageStudioEscreen 2.1.5 installs jpegint.h. Use the immutable revision
+# for both the build directory and the download cache, not upstream's tag.
+JPEG_TURBO_VERSION = 5efa7f8b72946eb9434f72dc55b6c29cfe657c72
 JPEG_TURBO_SOURCE = libjpeg-turbo-$(JPEG_TURBO_VERSION).tar.gz
-JPEG_TURBO_SITE = https://github.com/PhageStudioEscreen/libjpeg-turbo/archive/refs/tags/$(JPEG_TURBO_VERSION).tar.gz
+JPEG_TURBO_SITE = $(call github,PhageStudioEscreen,libjpeg-turbo,$(JPEG_TURBO_VERSION))
 JPEG_TURBO_LICENSE = IJG (libjpeg), BSD-3-Clause (TurboJPEG), Zlib (SIMD)
 JPEG_TURBO_LICENSE_FILES = LICENSE.md README.ijg
 JPEG_TURBO_CPE_ID_VENDOR = libjpeg-turbo
 JPEG_TURBO_CPE_ID_PRODUCT = libjpeg-turbo
+JPEG_TURBO_CPE_ID_VERSION = 2.1.5
 JPEG_TURBO_INSTALL_STAGING = YES
 JPEG_TURBO_PROVIDES = jpeg
 JPEG_TURBO_DEPENDENCIES = host-pkgconf
