@@ -1,0 +1,41 @@
+#!/bin/sh
+# Restore saved connections until Settings claims the link under the same
+# lock. Only read status and non-secret profile metadata.
+set -eu
+[ "$1" = wlan0 ] || exit 0
+auto=/run/pgs-wlan0.auto
+connected=/run/pgs-wlan0.connected
+if [ "$2" != STOP ]; then
+    exec 9>/run/pgs-wlan0.lock
+    flock 9
+fi
+[ -f "$auto" ] || exit 0
+case "$2" in
+    STOP|DISCONNECTED)
+        if [ -s "$connected" ]; then
+            read -r address < "$connected"
+            ip addr del "$address" dev wlan0 || :
+            /usr/libexec/pgs/resolver wlan0
+        else
+            /usr/libexec/pgs/dhcp wlan0 stop 9>&-
+        fi
+        rm -f "$connected"
+        exit 0
+        ;;
+    CONNECTED) [ ! -e "$connected" ] || exit 0 ;;
+    *) exit 0 ;;
+esac
+status=$(wpa_cli -i wlan0 status) || exit 0
+printf '%s\n' "$status" | grep -qx 'wpa_state=COMPLETED' || exit 0
+tag=$(printf '%s\n' "$status" | sed -n 's/^id_str=//p')
+case "$tag" in
+    ''|pgs1:open:1|pgs1:psk:1|pgs1:mixed:1)
+        /usr/libexec/pgs/dhcp wlan0 start 9>&-
+        touch "$connected"
+        ;;
+    pgs1:open:1:*|pgs1:psk:1:*|pgs1:mixed:1:*)
+        address=$(/usr/libexec/pgs/wlan-static "$tag" 9>&-)
+        printf '%s\n' "$address" > "$connected"
+        ;;
+    *) exit 0 ;;
+esac

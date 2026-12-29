@@ -1,80 +1,50 @@
 #!/bin/sh
+# A netdev may precede rcS (coldplug) or arrive long after it. Handle both
+# with one serialized, idempotent path, never waiting for a cable or a lease.
+set -eu
+enabled=/run/pgs-net.enabled
+exec 9>/run/pgs-net.lock
+flock 9
 
-ETH0_MAC_FILE="/etc/.eth0_macaddr"
-USB0_MAC_FILE="/etc/.usb0_macaddr"
-
-start() {
-	if ifconfig -a | grep -q 'eth0'; then
-		ifconfig eth0 up
-
-		ETH0_CURRENT_MAC=$(cat /sys/class/net/eth0/address)
-
-		if [ -f "$ETH0_MAC_FILE" ]; then
-			ETH0_SAVED_MAC=$(cat "$ETH0_MAC_FILE")
-			if [ -z "$ETH0_SAVED_MAC" ];then
-				rm $ETH0_MAC_FILE
-				echo "$ETH0_CURRENT_MAC" > "$ETH0_MAC_FILE"
-				echo "[S60netdevice] Saved current MAC address ($ETH0_CURRENT_MAC) to $ETH0_MAC_FILE"
-			else
-				echo "[S60netdevice] Saved eth0 Mac address:$ETH0_SAVED_MAC"
-				ifconfig eth0 down
-				ifconfig eth0 hw ether "$ETH0_SAVED_MAC"
-				ifconfig eth0 up
-				echo "[S60netdevice] Set eth0 MAC address to $ETH0_SAVED_MAC"
-			fi
-		else
-			echo "$ETH0_CURRENT_MAC" > "$ETH0_MAC_FILE"
-			echo "[S60netdevice] Saved current MAC address ($ETH0_CURRENT_MAC) to $ETH0_MAC_FILE"
-		fi
-
-		udhcpc -i eth0 > /tmp/eth0_udhcpc.log 2>&1 &
-	else
-		echo "[S60netdevice] eth0 not found"
-	fi
-
-	retry=0
-	while [ $retry -lt 5 ]; do
-		if ifconfig -a | grep -q 'usb0'; then
-			ifconfig usb0 up
-
-			USB0_CURRENT_MAC=$(cat /sys/class/net/usb0/address)
-
-			if [ -f "$USB0_MAC_FILE" ]; then
-				USB0_SAVED_MAC=$(cat "$USB0_MAC_FILE")
-				if [ -z "$USB0_SAVED_MAC" ]; then
-					rm $USB0_MAC_FILE
-					echo "$USB0_CURRENT_MAC" > "$USB0_MAC_FILE"
-					echo "[S60netdevice] Saved current MAC address ($USB0_CURRENT_MAC) to $USB0_MAC_FILE"
-				else
-					echo "[S60netdevice] Saved usb0 Mac address:$USB0_SAVED_MAC"
-					ifconfig usb0 down
-					ifconfig usb0 hw ether "$USB0_SAVED_MAC"
-					ifconfig usb0 up
-					echo "[S60netdevice] Set usb0 MAC address to $USB0_SAVED_MAC"
-				fi
-			else
-				echo "$USB0_CURRENT_MAC" > "$USB0_MAC_FILE"
-				echo "[S60netdevice] Saved current MAC address ($USB0_CURRENT_MAC) to $USB0_MAC_FILE"
-			fi
-
-			ifconfig usb0 10.80.83.100
-			break
-		else
-			echo "[S60netdevice] usb0 not found, retry $((retry+1))/5"
-			sleep 2
-			retry=$((retry+1))
-		fi
-	done
-	if [ $retry -eq 5 ]; then
-		echo "[S60netdevice] usb0 not found after 5 attempts"
-	fi
+configure() {
+    iface=$1
+    [ -d "/sys/class/net/$iface" ] || return 0
+    file=/etc/.${iface}_macaddr
+    read -r current < "/sys/class/net/$iface/address"
+    if [ ! -s "$file" ]; then
+        echo "$current" > "$file" || echo "Cannot persist $iface MAC" >&2
+    elif ! ip -4 addr show dev "$iface" | grep -q 'inet '; then
+        saved=$(cat "$file")
+        if [ "$saved" != "$current" ] && echo "$saved" | grep -Eq '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'; then
+            ip link set dev "$iface" down
+            ip link set dev "$iface" address "$saved" || echo "Cannot restore $iface MAC" >&2
+        fi
+    fi
+    ip link set dev "$iface" up || return 1
+    if [ "$iface" = eth0 ]; then
+        /usr/libexec/pgs/dhcp eth0 start 9>&-
+    else
+        if ! ip -4 addr show dev usb0 | grep -q 'inet '; then
+            ip address add 10.80.83.100/24 dev usb0 || return 1
+        fi
+        /etc/init.d/S91smb online 9>&-
+    fi
 }
 
 case "$1" in
-	start)
-		start &
-		;;
-	*)
-		exit 1
-		;;
+    start)
+        touch "$enabled"
+        configure usb0 || echo "USB network not ready" >&2
+        configure eth0
+        ;;
+    add)
+        [ -f "$enabled" ] || exit 0
+        case "$2" in eth0|usb0) configure "$2" ;; esac
+        ;;
+    stop)
+        rm -f "$enabled"
+        /usr/libexec/pgs/dhcp eth0 stop 9>&-
+        ;;
+    restart) exec 9>&-; "$0" stop; "$0" start ;;
+    *) echo "Usage: $0 {start|stop|restart}" >&2; exit 1 ;;
 esac

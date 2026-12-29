@@ -24,3 +24,23 @@ mkdir -p "$target/usr/libexec/pgs"
 if [ -f "$target/etc/init.d/S11alsa-utils" ]; then
     mv "$target/etc/init.d/S11alsa-utils" "$target/usr/libexec/pgs/alsa-init"
 fi
+
+# Both init and Settings use BusyBox's default hook. Keep the vendor handler
+# (including DHCPv6 and extension hooks) for links not managed by PGS.
+hook=$target/usr/share/udhcpc/default.script
+if ! grep -q '/usr/libexec/pgs/lease' "$hook"; then
+    sed -i '/^case "\$ACTION" in$/i\
+if [ -z "$ipv6" ] \&\& { [ "$interface" = eth0 ] || [ "$interface" = wlan0 ]; }; then\
+    /usr/libexec/pgs/lease "$ACTION" || exit 1\
+else
+/^HOOK_DIR=/i fi' "$hook"
+fi
+grep -q '/usr/libexec/pgs/lease' "$hook"
+sh -n "$hook"
+
+# Keep the sntp CLI but avoid a second, blocking clock setter before networking.
+rm -f "$target/etc/init.d/S48sntp"
+if [ -f "$target/etc/init.d/S49ntp" ]; then
+    mv "$target/etc/init.d/S49ntp" "$target/etc/init.d/S99zntp"
+fi
+chmod 0600 "$target/etc/wpa_supplicant.conf"

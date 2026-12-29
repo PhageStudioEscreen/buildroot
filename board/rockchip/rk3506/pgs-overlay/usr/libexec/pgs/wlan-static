@@ -1,0 +1,48 @@
+#!/usr/bin/python3 -I
+"""Restore the non-secret static IPv4 fields stored by Settings in id_str."""
+import ipaddress
+import json
+import subprocess
+import sys
+
+
+def configure(tag):
+    version, mode, auto, ip, gateway, mask, dns = tag.split(":")
+    if (version, auto) != ("pgs1", "1") or mode not in ("open", "psk", "mixed"):
+        return False
+    address = ipaddress.IPv4Interface(f"{ip}/{mask}")
+    network = address.network
+    router, server = map(ipaddress.IPv4Address, (gateway, dns))
+    if str(network.netmask) != mask or network.prefixlen not in range(1, 32):
+        return False
+    if router not in network or address.ip == router:
+        return False
+    for value in (address.ip, router, server):
+        if value.packed[0] == 0 or value.packed[0] >= 224:
+            return False
+        if network.prefixlen != 31 and value in (network.network_address, network.broadcast_address):
+            return False
+    if address.ip.is_loopback or router.is_loopback:
+        return False
+    links = json.loads(subprocess.check_output(["ip", "-j", "-4", "addr", "show"]))
+    for link in links:
+        for item in link["addr_info"]:
+            other = ipaddress.IPv4Network((item["local"], item["prefixlen"]), strict=False)
+            if link["ifname"] == "wlan0" or network.overlaps(other):
+                return False
+    subprocess.run(["ip", "addr", "add", str(address), "dev", "wlan0"], check=True)
+    try:
+        subprocess.run(["ip", "route", "add", "default", "via", gateway, "dev", "wlan0", "metric", "600"], check=True)
+        subprocess.run(["/usr/libexec/pgs/resolver", "wlan0", dns], check=True)
+    except subprocess.CalledProcessError:
+        subprocess.run(["ip", "addr", "del", str(address), "dev", "wlan0"])
+        return False
+    print(address)
+    return True
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(0 if configure(sys.argv[1]) else 1)
+    except (ValueError, KeyError, IndexError, OSError, subprocess.CalledProcessError):
+        sys.exit(1)

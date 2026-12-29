@@ -1,0 +1,34 @@
+#!/bin/sh
+# IPv4 only. Keep the SDK handler for other interfaces and DHCPv6.
+set -ef
+case "$interface" in eth0) metric=100 ;; wlan0) metric=600 ;; *) exit 1 ;; esac
+case "$1" in
+    deconfig)
+        ip -4 route flush proto dhcp dev "$interface"
+        ifconfig "$interface" 0.0.0.0 up
+        unset domain search
+        /usr/libexec/pgs/resolver "$interface"
+        ;;
+    bound|renew)
+        ifconfig "$interface" "$ip" ${broadcast:+broadcast "$broadcast"} ${subnet:+netmask "$subnet"}
+        ip -4 route flush proto dhcp dev "$interface"
+        # RFC 3442: classless routes supersede the router option.
+        if [ -n "$staticroutes" ]; then
+            set -- $staticroutes
+            while [ "$#" -ge 2 ]; do
+                if [ "$2" = 0.0.0.0 ]; then
+                    ip route add "$1" dev "$interface" proto dhcp metric "$metric"
+                else
+                    ip route add "$1" via "$2" dev "$interface" proto dhcp metric "$metric"
+                fi
+                shift 2
+            done
+        else
+            for gateway in $router; do
+                ip route add default via "$gateway" dev "$interface" proto dhcp metric "$metric"
+                metric=$((metric + 1))
+            done
+        fi
+        /usr/libexec/pgs/resolver "$interface" $dns
+        ;;
+esac

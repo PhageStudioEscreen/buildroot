@@ -1,0 +1,42 @@
+#!/bin/sh
+# udhcpc is a BusyBox applet. Match the executable AND the unique pidfile
+# argument so PID reuse cannot stop another BusyBox command or interface.
+set -eu
+case "$1" in eth0|wlan0) iface=$1 ;; *) exit 1 ;; esac
+pidfile=/run/pgs-$iface-dhcp.pid
+exec 8>"/run/pgs-$iface-dhcp.lock"
+flock 8
+
+owned() {
+    [ -s "$pidfile" ] && read -r pid < "$pidfile" || return 1
+    case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    [ "/proc/$pid/exe" -ef /sbin/udhcpc ] &&
+        tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$pidfile"
+}
+
+case "$2" in
+    start)
+        owned && exit 0
+        # Leave manually configured links and existing lease clients alone.
+        ip -4 addr show dev "$iface" | grep -q 'inet ' && exit 0
+        for other in $(pidof udhcpc 2>/dev/null || :); do
+            tr '\000' '\n' < "/proc/$other/cmdline" | grep -Eq "^(-i)?$iface$" && exit 0
+        done
+        /sbin/udhcpc -f -i "$iface" -p "$pidfile" 8>&- </dev/null >/dev/null 2>&1 &
+        echo "$!" > "$pidfile"
+        ;;
+    stop)
+        if owned; then
+            kill "$pid"
+            count=0
+            while owned; do
+                count=$((count + 1))
+                [ "$count" -le 20 ] || exit 1
+                sleep 0.1
+            done
+            interface=$iface /usr/share/udhcpc/default.script deconfig 8>&-
+        fi
+        rm -f "$pidfile"
+        ;;
+    *) exit 1 ;;
+esac

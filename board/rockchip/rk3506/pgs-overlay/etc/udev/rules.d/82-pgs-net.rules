@@ -1,0 +1,2 @@
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0|usb0", RUN+="/etc/init.d/S60netdevice add %k"
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan0", RUN+="/etc/init.d/S99wpa-supplicant add"

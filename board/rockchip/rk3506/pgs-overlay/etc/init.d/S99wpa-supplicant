@@ -1,76 +1,66 @@
 #!/bin/sh
+# Own only the instance that this script started. Settings may have created
+# its own controller already, including on a device with no saved networks.
+set -e
+umask 077
+enabled=/run/pgs-wlan0.enabled
+monitor=/run/pgs-wlan0-monitor.pid
+auto=/run/pgs-wlan0.auto
+conf=/etc/wpa_supplicant.conf
+pidfile=/run/pgs-wlan0-wpa.pid
 
-WLAN_IFACE="wlan0"
-WPA_CONF="/etc/wpa_supplicant.conf"
-WPA_LOG="/tmp/wpa_supplicant.log"
-UDHCPC_LOG="/tmp/wlan0_udhcpc.log"
+running() {
+    [ -s "$pidfile" ] && read -r pid < "$pidfile" || return 1
+    case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    [ "/proc/$pid/exe" -ef /sbin/wpa_supplicant ] &&
+        tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$pidfile"
+}
 
-wait_wlan0_ready() {
-    retry=0
-    while [ "$retry" -lt 10 ]; do
-        if ifconfig -a | grep -q "^$WLAN_IFACE"; then
-            return 0
+start() {
+    running && return 0
+    [ -d /sys/class/net/wlan0 ] && [ -f "$conf" ] || return 0
+    wpa_cli -i wlan0 ping 2>/dev/null | grep -qx PONG && return 0
+    rm -f "$pidfile"
+    ip link set dev wlan0 up
+    /sbin/wpa_supplicant -B -qq -P "$pidfile" -i wlan0 -c "$conf" 9>&-
+    grep -Eq '^[[:space:]]*network=[{]' "$conf" || return 0
+    rm -f /run/pgs-wlan0.connected
+    touch "$auto"
+    wpa_cli -B -i wlan0 -P "$monitor" -a /usr/libexec/pgs/wlan-event 9>&-
+    # Cover a fast association completed before the monitor attached.
+    /usr/libexec/pgs/wlan-event wlan0 CONNECTED 9>&- </dev/null >/dev/null 2>&1 &
+}
+
+stop() {
+    /usr/libexec/pgs/wlan-event wlan0 STOP 9>&-
+    rm -f "$auto" "$enabled" /run/pgs-wlan0.connected
+    if [ -s "$monitor" ] && read -r watcher < "$monitor"; then
+        case "$watcher" in ''|*[!0-9]*|0|1) return 1 ;; esac
+        if [ "/proc/$watcher/exe" -ef /sbin/wpa_cli ] &&
+            tr '\000' '\n' < "/proc/$watcher/cmdline" | grep -Fxq "$monitor"; then
+            start-stop-daemon -K -q -p "$monitor" -x /sbin/wpa_cli
         fi
-
-        echo "[S99wpa-supplicant] $WLAN_IFACE not found, retry $((retry + 1))/10"
-        sleep 1
-        retry=$((retry + 1))
-    done
-
-    return 1
+        rm -f "$monitor"
+    fi
+    if running; then
+        start-stop-daemon -K -q -p "$pidfile" -x /sbin/wpa_supplicant
+        tries=0
+        while running; do
+            tries=$((tries + 1))
+            [ "$tries" -le 30 ] || return 1
+            sleep 0.1
+        done
+    fi
+    rm -f "$pidfile"
 }
 
-has_saved_network() {
-    [ -f "$WPA_CONF" ] && grep -q '^[[:space:]]*network={[[:space:]]*$' "$WPA_CONF"
-}
-
-stop_services() {
-    killall udhcpc 2>/dev/null
-    killall wpa_supplicant 2>/dev/null
-}
-
+exec 9>/run/pgs-wlan0.lock
+flock 9
 case "$1" in
-  start)
-    echo "[S99wpa-supplicant] starting wifi"
-
-    if ! wait_wlan0_ready; then
-      echo "[S99wpa-supplicant] $WLAN_IFACE is not ready"
-      exit 1
-    fi
-
-    if ! has_saved_network; then
-      echo "[S99wpa-supplicant] no saved wifi network, skip startup"
-      exit 0
-    fi
-
-    stop_services
-    ifconfig "$WLAN_IFACE" up
-    wpa_supplicant -B -i "$WLAN_IFACE" -c "$WPA_CONF" > "$WPA_LOG" 2>&1
-    if [ $? -ne 0 ]; then
-      echo "[S99wpa-supplicant] failed to start wpa_supplicant"
-      exit 1
-    fi
-
-    sleep 2
-    udhcpc -i "$WLAN_IFACE" -b > "$UDHCPC_LOG" 2>&1
-    ;;
-
-  stop)
-    stop_services
-    ifconfig "$WLAN_IFACE" down
-    ;;
-
-  restart)
-    stop_services
-    ifconfig "$WLAN_IFACE" down 2>/dev/null
-    sleep 1
-    exec "$0" start
-    ;;
-
-  *)
-    echo "Usage: $0 {start|stop|restart}" >&2
-    exit 1
-    ;;
+    start) touch "$enabled"; start ;;
+    add) [ ! -e "$enabled" ] || start ;;
+    stop) stop ;;
+    restart) stop; touch "$enabled"; start ;;
+    status) running ;;
+    *) echo "Usage: $0 {start|stop|restart|status}" >&2; exit 1 ;;
 esac
-exit 0
-

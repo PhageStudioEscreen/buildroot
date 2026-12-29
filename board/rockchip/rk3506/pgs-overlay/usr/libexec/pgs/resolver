@@ -1,0 +1,22 @@
+#!/bin/sh
+# Serialize DHCP and Settings updates; replace only this interface's records.
+set -eu
+case "$1" in eth0|wlan0) iface=$1 ;; *) exit 1 ;; esac
+shift
+exec 7>/run/pgs-resolver.lock
+flock 7
+file=/tmp/resolv.conf
+tmp=$(mktemp /tmp/pgs-resolv.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+if [ -e "$file" ]; then
+    [ -f "$file" ] && [ ! -L "$file" ] && [ "$(stat -c %u "$file")" = 0 ] || exit 1
+    awk -v iface="$iface" '!(NF >= 2 && $(NF-1) == "#" && $NF == iface)' "$file" > "$tmp"
+fi
+if [ -n "${search:-${domain:-}}" ]; then
+    printf 'search %s # %s\n' "${search:-$domain}" "$iface" >> "$tmp"
+fi
+for server in "$@"; do
+    printf 'nameserver %s # %s\n' "$server" "$iface" >> "$tmp"
+done
+chmod 0644 "$tmp"
+mv -fT "$tmp" "$file"

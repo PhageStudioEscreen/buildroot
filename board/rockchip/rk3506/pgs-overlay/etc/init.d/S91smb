@@ -1,24 +1,26 @@
 #!/bin/sh
-# Serve only the USB drive. Direct UNC paths do not require nmbd.
+# Direct UNC access over USB only. S60 calls online again for a late usb0.
 set -eu
-case "${1:-}" in
-    start)
+enabled=/run/pgs-smb.enabled
+exec 9>/run/pgs-smb.lock
+flock 9
+case "$1" in
+    start|online)
+        if [ "$1" = start ]; then touch "$enabled"; fi
+        [ -f "$enabled" ] || exit 0
+        ip -4 addr show dev usb0 2>/dev/null | grep -q 'inet ' || exit 0
         /etc/init.d/S06escreen-data status || {
             echo "SMB skipped: user storage is unavailable" >&2
             exit 1
         }
-        # S60netdevice configures usb0 asynchronously. Do not fall back to LAN.
-        retry=0
-        until ip -4 addr show dev usb0 2>/dev/null | grep -q 'inet '; do
-            [ "$retry" -lt 6 ] || { echo "SMB skipped: usb0 has no address" >&2; exit 1; }
-            retry=$((retry + 1))
-            sleep 1
-        done
         mkdir -p /var/log/samba /var/lock/samba /var/cache/samba /var/run/samba
-        start-stop-daemon -S -q -o -x /usr/sbin/smbd -- -D
+        start-stop-daemon -S -q -o -x /usr/sbin/smbd -- -D 9>&-
         ;;
-    stop) start-stop-daemon -K -q -o -x /usr/sbin/smbd ;;
-    restart) "$0" stop; "$0" start ;;
+    stop)
+        rm -f "$enabled"
+        start-stop-daemon -K -q -o -x /usr/sbin/smbd
+        ;;
+    restart) exec 9>&-; "$0" stop; "$0" start ;;
     reload) start-stop-daemon -K -q -s HUP -x /usr/sbin/smbd ;;
     *) echo "Usage: $0 {start|stop|restart|reload}" >&2; exit 1 ;;
 esac
