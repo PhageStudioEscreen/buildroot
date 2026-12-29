@@ -1,0 +1,2 @@
+# Dedicated SMB identity. Keep these IDs in sync with the userdata image.
+escreen 1000 escreen 1000 * - /bin/false - EScreen USB file sharing

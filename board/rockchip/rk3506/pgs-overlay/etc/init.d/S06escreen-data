@@ -1,0 +1,106 @@
+#!/bin/sh
+# S00mountall has mounted and resized userdata. Run before settingsd and the UI.
+set -eu
+umask 077
+ready=/run/escreen-data-ready
+
+mounted() {
+    [ ! -L /userdata ] && [ "$(stat -c %d /userdata)" != "$(stat -c %d /)" ] || return 1
+    dev=$(awk '$4 == "/" && $5 == "/userdata" && $6 ~ /^rw(,|$)/ && / - ext4 / { print $3 }' /proc/self/mountinfo)
+    [ -n "$dev" ] && grep -qx 'PARTNAME=userdata' "/sys/dev/block/$dev/uevent"
+}
+
+# Never follow an existing link, rewrite a user's files or change ownership
+# of an existing private directory on an upgrade.
+directory() {
+    [ ! -L "$1" ] || { echo "Unexpected link: $1" >&2; return 1; }
+    if [ ! -e "$1" ]; then
+        mkdir "$1"
+    elif [ ! -d "$1" ]; then
+        echo "Expected a userdata directory: $1" >&2
+        return 1
+    elif [ "$action" != image ]; then
+        [ "$(stat -c %u "$1")" = 0 ] || { echo "Unexpected owner: $1" >&2; return 1; }
+        return 0
+    fi
+    chown "0:$2" "$1"
+    chmod "$3" "$1"
+}
+
+same_directory() {
+    [ -d "$1" ] && [ -d "$2" ] && [ ! -L "$1" ] && [ ! -L "$2" ] &&
+        [ "$(stat -c %d:%i "$1")" = "$(stat -c %d:%i "$2")" ]
+}
+
+unpublish() {
+    # BusyBox mountpoint cannot distinguish a bind on the same filesystem.
+    if same_directory "$1" "$2"; then umount "$2"; fi
+}
+
+# The built-in apps still use these external import paths. Bind only the leaf
+# directories, never expose the private application tree through SMB. The
+# package manager requires a real inbox directory, not a symlink.
+publish() {
+    directory "$2" 0 0700
+    [ "$action" != image ] || return 0
+    if same_directory "$1" "$2"; then return 0; fi
+    if [ -n "$(ls -A "$2")" ]; then
+        echo "Preserving non-empty /userdata/$2; merge into /userdata/$1 before enabling this import" >&2
+        return 0
+    fi
+    mount --bind "$1" "$2"
+}
+
+action=${1:-start}
+case "$action" in
+    image)
+        # Only the SDK's disposable userdata tree may be normalized recursively.
+        [ "$(pwd -P)" = "${RK_EXTRA_PART_OUTDIR:?}/userdata" ] || exit 1
+        gid=1000 # pgs-users.txt
+        if [ -n "$(find . ! -type d ! -type f -print -quit)" ]; then
+            echo "EScreen userdata accepts only regular files and directories" >&2
+            exit 1
+        fi
+        chown -R 0:0 .
+        if [ -d public ]; then
+            chown -R "1000:$gid" public
+            find public -type d -exec chmod 0770 {} +
+            find public -type f -exec chmod 0660 {} +
+        fi
+        ;;
+    start)
+        rm -f "$ready"
+        mounted || { echo "Skipping user storage: userdata not mounted read-write" >&2; exit 1; }
+        cd /userdata
+        gid=$(id -g escreen)
+        ;;
+    status) [ -f "$ready" ] && mounted || exit 1; exit 0 ;;
+    stop)
+        rm -f "$ready"
+        mounted || exit 0
+        cd /userdata
+        unpublish public/packages pgs/inbox
+        unpublish public/apps/nes/roms nes
+        unpublish public/apps/keyboard/themes themes
+        exit 0
+        ;;
+    *) echo "Usage: $0 {start|status|stop}" >&2; exit 1 ;;
+esac
+
+for dir in lib lib/samba pgs pgs/apps pgs/system pgs/cache pgs/backups; do
+    directory "$dir" 0 0700
+done
+
+# Sticky parents permit user-created files but protect the fixed import paths.
+for dir in public public/apps public/apps/keyboard public/apps/nes public/media; do
+    directory "$dir" "$gid" 1770
+done
+for dir in apps/keyboard/themes apps/nes/roms packages documents downloads \
+           media/pictures media/music media/videos; do
+    directory "public/$dir" "$gid" 0770
+done
+
+publish public/apps/keyboard/themes themes
+publish public/apps/nes/roms nes
+publish public/packages pgs/inbox
+if [ "$action" = start ]; then touch "$ready"; fi
