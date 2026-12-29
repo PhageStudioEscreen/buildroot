@@ -18,8 +18,9 @@ rm -f "$target/etc/init.d/S99-auto-reboot"
 
 # Wait for the board's UART input rather than unrelated storage/network probes.
 udev=$target/etc/init.d/S10udev
-sed -i 's!udevadm settle --timeout=30!udevadm settle --timeout=2 --exit-if-exists=/dev/input/by-path/platform-ff0d0000.serial-event-mouse!' "$udev"
-grep -q 'udevadm settle --timeout=2 --exit-if-exists=' "$udev"
+sed -i 's!udevadm settle --timeout=.*!/usr/libexec/pgs/wait-input!' "$udev"
+grep -q '/usr/libexec/pgs/wait-input' "$udev"
+test -x "$target/usr/libexec/pgs/wait-input"
 mkdir -p "$target/usr/libexec/pgs"
 if [ -f "$target/etc/init.d/S11alsa-utils" ]; then
     mv "$target/etc/init.d/S11alsa-utils" "$target/usr/libexec/pgs/alsa-init"

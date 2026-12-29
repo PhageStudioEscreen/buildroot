@@ -43,12 +43,14 @@ esac''')
 
     def fake(self, name, body):
         path = self.root / name
+        if path.is_symlink():
+            path.unlink()
         path.write_text("#!/bin/sh\n" + body + "\n")
         path.chmod(0o755)
 
     def install(self, name):
         text = (OVERLAY / name).read_text()
-        for prefix in ["/usr/libexec/pgs", "/etc/", "/sys/class/net/", "/run/", "/tmp/"]:
+        for prefix in ["/usr/libexec/pgs", "/etc/", "/sys/class/net/", "/dev/input/", "/dev/dri/", "/run/", "/tmp/"]:
             text = text.replace(prefix, "@ROOT@" + prefix)
         dest = self.root / name
         dest.write_text(text.replace("@ROOT@", str(self.root)))
@@ -61,6 +63,20 @@ esac''')
 
     def log(self):
         return (self.root / "log").read_text()
+
+    def test_both_inputs_before_release(self):
+        self.install("usr/libexec/pgs/wait-input")
+        base = self.root / "dev/input/by-path"
+        base.mkdir(parents=True)
+        (self.root / "dev/dri").mkdir()
+        (self.root / "dev/dri/card0").touch()
+        (base / "platform-ff0d0000.serial-event-mouse").touch()
+        self.fake("bin/sleep", 'echo wait >> "$FIX/log"')
+        self.invoke("wait-input")
+        self.assertEqual(len(self.log().splitlines()), 40)
+        (base / "platform-ff0d0000.serial-event-kbd").touch()
+        self.invoke("wait-input")
+        self.assertEqual(len(self.log().splitlines()), 40)
 
     def test_late_usb(self):
         self.invoke("S60netdevice", "start")

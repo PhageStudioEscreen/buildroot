@@ -1,0 +1,13 @@
+#!/bin/sh
+# The runtime selects its initial evdev paths only once. The mouse and keypad
+# arrive as separate uevents; seeing one must not release the other early.
+base=/dev/input/by-path/platform-ff0d0000.serial-event
+tries=0
+while [ "$tries" -lt 40 ]; do
+    if [ -e "$base-kbd" ] && [ -e "$base-mouse" ] && [ -e /dev/dri/card0 ]; then
+        exit 0
+    fi
+    sleep 0.05
+    tries=$((tries + 1))
+done
+echo "PGS: UART input or display not ready; continuing with runtime fallback" >&2
