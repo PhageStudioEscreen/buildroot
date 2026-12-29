@@ -12,8 +12,11 @@ config BR2_PACKAGE_PGS_ESCREEN
     select BR2_PACKAGE_PYTHON3_ZLIB
     select BR2_PACKAGE_LIBOPENSSL_BIN
     select BR2_PACKAGE_CA_CERTIFICATES
+    select BR2_PACKAGE_ALSA_LIB
+    select BR2_PACKAGE_FREETYPE
     select BR2_PACKAGE_LIBPNG
     select BR2_PACKAGE_LIBGLIB2
     select BR2_PACKAGE_CJSON
     help
-      PhageStudio Escreen Application.
+      Build the EScreen desktop and the firmware apps enabled in
+      the sibling EScreen repository's preinstall.json.
