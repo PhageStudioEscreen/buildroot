@@ -1,0 +1,2 @@
+# Keep the foreground mode expected by S40 without verbose controller traces.
+BLUETOOTHD_ARGS="-n"

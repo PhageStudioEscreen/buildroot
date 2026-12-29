@@ -1,13 +1,15 @@
 #!/bin/sh
-
+# rfkill numbering is not stable across probes. Never unblock unrelated radios.
 case "$1" in
-	start)
-		if [ -f /sys/class/rfkill/rfkill0/state ]; then
-			echo 1 > /sys/class/rfkill/rfkill0/state
-		fi
-		;;
-	*)
-		echo "Usage: [start|stop|restart]" >&2
-		exit 3
-		;;
+    start|restart)
+        for radio in /sys/class/rfkill/rfkill*; do
+            [ -r "$radio/type" ] || continue
+            read -r type < "$radio/type" || continue
+            case "$type" in
+                bluetooth|wlan) echo 1 > "$radio/state" || echo "Cannot unblock $type" >&2 ;;
+            esac
+        done
+        ;;
+    stop) : ;;
+    *) echo "Usage: $0 {start|stop|restart}" >&2; exit 1 ;;
 esac

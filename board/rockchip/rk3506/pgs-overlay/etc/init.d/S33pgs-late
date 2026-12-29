@@ -13,6 +13,9 @@ run_late() {
     exec 9>/run/pgs-late.lock
     flock 9
     [ "$(cat "$enabled" 2>/dev/null)" = "$$" ] || exit 0
+    for module in uinput joydev mousedev rfcomm; do
+        modprobe "$module" || logger -t pgs-late "Optional module unavailable: $module"
+    done
     for task in "$late/alsa-init" "$late/irqbalance"; do
         [ -x "$task" ] || continue
         "$task" start 9>&- || logger -t pgs-late "Failed: $task"

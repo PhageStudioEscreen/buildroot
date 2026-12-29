@@ -1,0 +1,72 @@
+#!/bin/sh
+# The desktop and the rest of rcS must never wait for Bluetooth audio.
+daemon=/bin/bluealsa
+pidfile=/run/pgs-bluealsa.pid
+
+running() {
+    [ -s "$pidfile" ] && read -r pid < "$pidfile" || return 1
+    case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    [ -e "/proc/$pid/exe" ] || return 1
+    # The deferred shell becomes bluealsa via exec, keeping the same PID.
+    [ "/proc/$pid/exe" -ef "$daemon" ] && return 0
+    # Some shells retain the interpreter name instead of the script name.
+    tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$0"
+}
+
+deferred_start() {
+    # Both a cold-started app and the desktop publish this after fade-in.
+    attempts=0
+    while [ "$attempts" -lt 20 ]; do
+        sleep 1
+        attempts=$((attempts + 1))
+        [ -f /run/pgs-session/foreground-ready ] || continue
+        dbus-send --system --print-reply --reply-timeout=500 \
+            --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+            org.freedesktop.DBus.NameHasOwner string:org.bluez |
+            grep -q 'boolean true' || continue
+
+        # Settings may already have started the on-demand fallback.
+        if pidof bluealsa >/dev/null; then
+            rm -f "$pidfile"
+            return 0
+        fi
+        exec "$daemon" -p a2dp-source
+    done
+    rm -f "$pidfile"
+    logger -t bluealsa "Foreground or BlueZ not ready; leaving startup to Settings"
+}
+
+start() {
+    [ -x "$daemon" ] || return 0
+    running && return 0
+    (
+        # Close inherited init descriptors now, not when the daemon execs.
+        exec </dev/null >/dev/null 2>&1 9>&-
+        deferred_start
+    ) &
+    echo "$!" > "$pidfile"
+}
+
+stop() {
+    if running; then
+        kill "$pid" || return 1
+        tries=0
+        while running; do
+            tries=$((tries + 1))
+            [ "$tries" -le 30 ] || return 1
+            sleep 0.1
+        done
+    fi
+    rm -f "$pidfile"
+}
+
+# Serialize init requests, but don't pass the lock to the background worker.
+exec 9>/run/pgs-bluealsa.lock
+flock -n 9 || exit 1
+case "${1:-}" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop && start ;;
+    status) running ;;
+    *) echo "Usage: $0 {start|stop|restart|status}" >&2; exit 1 ;;
+esac
