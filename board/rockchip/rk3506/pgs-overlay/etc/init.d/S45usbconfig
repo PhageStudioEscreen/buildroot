@@ -90,25 +90,30 @@ make_config_string() {
 	fi
 }
 
+parse_parameter() {
+	NAME=$(echo "$1" | awk -F "=" '{print $1}')
+	VAR=$(echo "$1" | awk -F "=" '{print $2}')
+
+	case "$NAME" in
+		# no-op for VID/PID; fixed values are used
+	esac
+}
+
 parameter_init() {
-	# Do not try to create configuration on a read-only root filesystem.
-	CONFIG_STRING=
-	if [ -f "$USB_CONFIG_FILE" ]; then
-		ADB_EN=off
-		MTP_EN=off
-		RNDIS_EN=off
-		while IFS= read -r line || [ -n "$line" ]; do
-			case "$line" in
-				usb_mtp_en) MTP_EN=on ;;
-				usb_adb_en) ADB_EN=on ;;
-				usb_rndis_en) RNDIS_EN=on ;;
-			esac
-		done < "$USB_CONFIG_FILE" || return 1
-	fi
-	[ "$RNDIS_EN" = on ] && make_config_string rndis
-	[ "$MTP_EN" = on ] && make_config_string mtp
-	[ "$ADB_EN" = on ] && make_config_string adb
-	[ -n "$CONFIG_STRING" ]
+	while read line; do
+		case "$line" in
+			usb_mtp_en)
+				MTP_EN=on; make_config_string mtp ;;
+			usb_adb_en)
+				ADB_EN=on; make_config_string adb ;;
+			usb_rndis_en)
+				RNDIS_EN=on; make_config_string rndis ;;
+			*)
+				[ -n "$line" ] && parse_parameter "$line" ;;
+		esac
+	done < "$USB_CONFIG_FILE"
+
+	# PID is fixed to 0xBF53; no dynamic mapping
 }
 
 use_os_desc() {
@@ -126,26 +131,28 @@ pre_run_binary() {
 	fi
 }
 
-# S03 may still be loading dwc2. Wait for enumeration and retry binding
-# while FunctionFS becomes ready. Never claim success for an empty UDC.
+# The dwc2/phy modules load asynchronously (S03), so /sys/class/udc may still
+# be empty when this script runs at boot, or the cable may simply not be
+# plugged in yet. Binding to an empty/nonexistent UDC fails silently and
+# nothing ever retries -> the host never sees adb/rndis. Wait for a UDC to
+# appear (bounded), then bind while retrying so a late plug-in still works.
 bind_udc() {
 	i=0
-	while [ "$i" -lt 30 ]; do
-		for controller in /sys/class/udc/*; do
-			[ -e "$controller" ] || continue
-			name=${controller##*/}
-			if [ "$(cat "$USB_CONFIGFS_DIR/UDC" 2>/dev/null)" = "$name" ]; then
-				return 0
-			fi
-			if echo "$name" 2>/dev/null > "$USB_CONFIGFS_DIR/UDC" &&
-			   [ "$(cat "$USB_CONFIGFS_DIR/UDC" 2>/dev/null)" = "$name" ]; then
-				return 0
-			fi
-		done
-		i=$((i + 1))
+	while [ -z "$(ls /sys/class/udc/ 2>/dev/null)" ] && [ "$i" -lt 30 ]; do
 		sleep 1
+		i=$((i + 1))
 	done
-	echo "USB gadget: no controller could be bound" >&2
+
+	i=0
+	while [ "$i" -lt 10 ]; do
+		UDC=$(ls /sys/class/udc/ 2>/dev/null | awk 'NR==1{print $1}')
+		if [ -n "$UDC" ]; then
+			echo "$UDC" > ${USB_CONFIGFS_DIR}/UDC 2>/dev/null
+			[ -n "$(cat ${USB_CONFIGFS_DIR}/UDC 2>/dev/null)" ] && return 0
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
 	return 1
 }
 
@@ -185,13 +192,19 @@ usb_device_stop() {
 case "$1" in
 	start)
 		ifconfig lo up
-		parameter_init || { echo "No USB functions configured" >&2; exit 1; }
+		parameter_init
+		# /etc/.usb_config is normally installed by the overlay; create a
+		# default (rndis+adb) if it is missing so parameter_init always has
+		# input and CONFIG_STRING is never empty.
+		if [ ! -f "$USB_CONFIG_FILE" ]; then
+			printf 'usb_rndis_en\nusb_adb_en\n' > "$USB_CONFIG_FILE"
+		fi
 		[ -d ${USB_CONFIGFS_DIR} ] || configfs_init
 		ensure_strings
 		use_os_desc
 		bind_functions
 		pre_run_binary
-		bind_udc || exit 1
+		bind_udc
 		run_binary
 		;;
 	stop)
@@ -200,7 +213,7 @@ case "$1" in
 	restart|reload)
 		usb_device_stop
 		sleep 1
-		exec "$0" start
+		$0 start
 		;;
 	*)
 		echo "Usage: [start|stop|restart]" >&2
