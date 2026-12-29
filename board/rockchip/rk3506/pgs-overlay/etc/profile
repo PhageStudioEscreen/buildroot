@@ -1,7 +1,5 @@
 export PATH="/usr/bin:/usr/sbin"
 
-export $(dbus-launch)
-
 case "$TERM" in
 	vt100|vt102|xterm|xterm-color|*-256color) color_prompt=yes;;
 esac

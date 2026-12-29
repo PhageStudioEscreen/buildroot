@@ -1,0 +1,56 @@
+#!/bin/sh
+# Never signal the desktop session bus or a developer's private dbus-daemon.
+set -e
+pidfile=/run/messagebus.pid
+daemon=/usr/bin/dbus-daemon
+
+running() {
+    [ -s "$pidfile" ] && read -r pid < "$pidfile" || return 1
+    case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    [ "/proc/$pid/exe" -ef "$daemon" ] &&
+        tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq -- --system
+}
+
+start() {
+    running && return 0
+    mkdir -p /run/dbus /var/lock/subsys /tmp/dbus
+    dbus-uuidgen --ensure
+    "$daemon" --system
+    touch /var/lock/subsys/dbus-daemon
+}
+
+stop() {
+    if running; then
+        start-stop-daemon -K -q -p "$pidfile" -x "$daemon"
+        count=0
+        while running; do
+            count=$((count + 1))
+            [ "$count" -le 30 ] || return 1
+            sleep 0.1
+        done
+    fi
+    rm -f /var/lock/subsys/dbus-daemon "$pidfile"
+}
+
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    status) running ;;
+    restart|condrestart)
+        if [ "$1" = condrestart ]; then running || exit 0; fi
+        # Restart only dependent services that were active before the reset.
+        services=
+        for pair in bluealsa:S90bluealsa bluetoothd:S40bluetoothd pgs-settingsd:S31pgs-settingsd; do
+            service=/etc/init.d/${pair#*:}
+            if [ -x "$service" ] && pidof "${pair%:*}" >/dev/null; then
+                "$service" stop
+                services="$service $services"
+            fi
+        done
+        stop
+        start
+        for service in $services; do "$service" start; done
+        ;;
+    reload) running && start-stop-daemon -K -q -s HUP -p "$pidfile" -x "$daemon" ;;
+    *) echo "Usage: $0 {start|stop|status|restart|condrestart|reload}" >&2; exit 1 ;;
+esac

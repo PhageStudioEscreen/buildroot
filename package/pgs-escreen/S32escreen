@@ -1,33 +1,42 @@
 #!/bin/sh
-# Start a private desktop bus and let it exit with the launcher.
+# Only pgs-session owns the private bus lifetime. Menus and foreground apps
+# may legitimately disappear during a handoff.
+set -e
 launcher=/usr/lib/pgs/apps/menu/pgs_menu
+daemon=/usr/sbin/pgs-session
+export PGS_SESSION_DIR=/run/pgs-session
+pidfile=$PGS_SESSION_DIR/pid
+mkdir -p "$PGS_SESSION_DIR"
+exec 9>"$PGS_SESSION_DIR/init.lock"
+flock 9
 
-is_running() {
-    pidof pgs_menu >/dev/null
+running() {
+    [ -s "$pidfile" ] && read -r pid < "$pidfile" || return 1
+    case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    [ "/proc/$pid/exe" -ef "$daemon" ]
 }
 
 start() {
-    is_running && return 0
-    [ -x "$launcher" ] || { echo "Missing escreen launcher: $launcher" >&2; return 1; }
-    # D-Bus activated applications inherit the same roots as the desktop.
+    running && return 0
+    [ -x "$launcher" ] && [ -x "$daemon" ] || { echo "Missing EScreen session or menu" >&2; return 1; }
     export PGS_SHARE_DIR=/usr/lib/pgs
     export PGS_DATA_DIR=/userdata/pgs
-    start-stop-daemon -S -q -b -x /usr/bin/dbus-run-session -- "$launcher" || return 1
+    /usr/bin/dbus-run-session -- "$daemon" 9>&- </dev/null >/dev/null 2>&1 &
     count=0
-    while ! is_running; do
+    until running; do
         count=$((count + 1))
-        [ "$count" -le 30 ] || { echo "EScreen failed to start" >&2; return 1; }
+        [ "$count" -le 30 ] || { echo "EScreen session failed to start" >&2; return 1; }
         sleep 0.1
     done
 }
 
 stop() {
-    is_running || return 0
-    start-stop-daemon -K -q -n pgs_menu || return 1
+    running || return 0
+    start-stop-daemon -K -q -p "$pidfile" -x "$daemon"
     count=0
-    while is_running; do
+    while running; do
         count=$((count + 1))
-        [ "$count" -le 50 ] || { echo "EScreen failed to stop" >&2; return 1; }
+        [ "$count" -le 50 ] || { echo "EScreen session failed to stop" >&2; return 1; }
         sleep 0.1
     done
 }
@@ -35,6 +44,7 @@ stop() {
 case "$1" in
     start) start ;;
     stop) stop ;;
-    restart|reload) stop && start ;;
-    *) echo "Usage: $0 {start|stop|restart}" >&2; exit 1 ;;
+    status) running ;;
+    restart|reload) stop; start ;;
+    *) echo "Usage: $0 {start|stop|restart|status}" >&2; exit 1 ;;
 esac
