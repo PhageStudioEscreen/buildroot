@@ -54,6 +54,14 @@ else
 BLUEZ5_UTILS_CONF_OPTS += --disable-client
 endif
 
+# BlueZ builds btmgmt with readline but lists it in noinst_PROGRAMS.
+ifeq ($(BR2_PACKAGE_BLUEZ5_UTILS_BTMGMT),y)
+define BLUEZ5_UTILS_INSTALL_BTMGMT
+	$(INSTALL) -D -m 0755 $(@D)/tools/btmgmt $(TARGET_DIR)/usr/bin/btmgmt
+endef
+BLUEZ5_UTILS_POST_INSTALL_TARGET_HOOKS += BLUEZ5_UTILS_INSTALL_BTMGMT
+endif
+
 ifeq ($(BR2_PACKAGE_BLUEZ5_UTILS_MONITOR),y)
 BLUEZ5_UTILS_CONF_OPTS += --enable-monitor
 else

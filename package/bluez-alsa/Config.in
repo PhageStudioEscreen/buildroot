@@ -24,6 +24,11 @@ config BR2_PACKAGE_BLUEZ_ALSA
 
 if BR2_PACKAGE_BLUEZ_ALSA
 
+config BR2_PACKAGE_BLUEZ_ALSA_CLI
+	bool "bluealsa-cli"
+	help
+	  Install the D-Bus client for listing and inspecting BlueALSA PCMs.
+
 config BR2_PACKAGE_BLUEZ_ALSA_HCITOP
 	bool "hcitop"
 	depends on BR2_PACKAGE_LIBBSD_ARCH_SUPPORTS

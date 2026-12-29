@@ -109,7 +109,8 @@ endef
 LIBGLIB2_POST_INSTALL_TARGET_HOOKS += LIBGLIB2_REMOVE_DEV_FILES
 
 define LIBGLIB2_TARGET_INSTALL_REMOVE_TOOLS
-	rm -f $(addprefix $(TARGET_DIR)/usr/bin/,gapplication gdbus gio gio-querymodules gsettings gresource)
+	rm -f $(addprefix $(TARGET_DIR)/usr/bin/,gapplication gio gio-querymodules gsettings gresource)
+	$(if $(BR2_PACKAGE_LIBGLIB2_GDBUS),,rm -f $(TARGET_DIR)/usr/bin/gdbus)
 endef
 LIBGLIB2_POST_INSTALL_TARGET_HOOKS += LIBGLIB2_TARGET_INSTALL_REMOVE_TOOLS
 

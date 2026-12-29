@@ -18,6 +18,12 @@ comment "libglib2 needs a toolchain w/ wchar, threads"
 
 if BR2_PACKAGE_LIBGLIB2
 
+config BR2_PACKAGE_LIBGLIB2_GDBUS
+	bool "gdbus"
+	help
+	  Install the command-line D-Bus client for introspection,
+	  method calls and signal monitoring.
+
 config BR2_PACKAGE_LIBGLIB2_STATIC
 	bool "Enable static"
 	select BR2_PACKAGE_PCRE2_STATIC

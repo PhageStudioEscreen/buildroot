@@ -63,6 +63,10 @@ else
 BLUEZ_ALSA_CONF_OPTS += --disable-upower
 endif
 
+ifeq ($(BR2_PACKAGE_BLUEZ_ALSA_CLI),y)
+BLUEZ_ALSA_CONF_OPTS += --enable-cli
+endif
+
 ifeq ($(BR2_PACKAGE_BLUEZ_ALSA_HCITOP),y)
 BLUEZ_ALSA_DEPENDENCIES += libbsd ncurses
 BLUEZ_ALSA_CONF_OPTS += --enable-hcitop
