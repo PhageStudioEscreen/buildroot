@@ -18,6 +18,7 @@ define RKWIFIBT_APP_INSTALL_COMMON
 endef
 
 define RKWIFIBT_APP_INSTALL_TARGET_CMDS
+	$(INSTALL) -D -m 0755 $(@D)/$(ARCH_DIR)/$(SODIR)/librkwifibt.so $(TARGET_DIR)/usr/lib/
 	$(RKWIFIBT_APP_INSTALL_COMMON)
 endef
 
@@ -28,7 +29,6 @@ ARCH_DIR = RV1126
 endif
 
 define RKWIFIBT_PRE_BUILD_HOOK
-	$(INSTALL) -D -m 0755 $(@D)/$(ARCH_DIR)/$(SODIR)/librkwifibt.so $(TARGET_DIR)/usr/lib/
 	$(INSTALL) -D -m 0755 $(@D)/$(ARCH_DIR)/$(SODIR)/librkwifibt.so $(STAGING_DIR)/usr/lib/
 	$(INSTALL) -D -m 0755 $(@D)/include/* $(STAGING_DIR)/usr/include/
 endef

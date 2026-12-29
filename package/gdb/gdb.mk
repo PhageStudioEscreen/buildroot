@@ -134,24 +134,22 @@ GDB_CONF_OPTS = \
 	--disable-shared \
 	--disable-source-highlight
 
-ifeq ($(BR2_PACKAGE_GDB_DEBUGGER),y)
+# The top-level build configures zlib even for a server-only build.
+# Its bundled gzguts.h undefines _FILE_OFFSET_BITS, breaking time64 on
+# 32-bit glibc. Use the target zlib without changing the toolchain ABI.
+ifneq ($(BR2_PACKAGE_GDB_DEBUGGER)$(BR2_TIME_BITS_64),)
 GDB_DEPENDENCIES += zlib
-GDB_CONF_OPTS += \
-	--enable-gdb \
-	--with-curses \
-	--with-system-zlib
+GDB_CONF_OPTS += --with-system-zlib
+else
+GDB_CONF_OPTS += --without-system-zlib
+endif
+
+ifeq ($(BR2_PACKAGE_GDB_DEBUGGER),y)
+GDB_CONF_OPTS += --enable-gdb --with-curses
 GDB_DEPENDENCIES += ncurses \
 	$(if $(BR2_PACKAGE_LIBICONV),libiconv)
 else
-# When only building gdbserver, we don't need zlib. But we have no way to
-# tell the top-level configure that we don't need zlib: it either wants to
-# build the bundled one, or use the system one.
-# Since we're going to only install the gdbserver to the target, we don't
-# care that the bundled zlib is built, as it is not used.
-GDB_CONF_OPTS += \
-	--disable-gdb \
-	--without-curses \
-	--without-system-zlib
+GDB_CONF_OPTS += --disable-gdb --without-curses
 endif
 
 # Starting from GDB 11.x, gmp is needed as a dependency to build full
