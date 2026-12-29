@@ -13,3 +13,5 @@ rm -f "$target/etc/samba/smbpasswd" "$target"/etc/ssh/ssh_host_*_key \
 	"$target"/etc/ssh/ssh_host_*_key.pub "$target/etc/escreen-profile"
 # Incremental rockchip-test installs can also copy their own deploy archive.
 rm -f "$target"/rockchip-test/rockchip-test-*.tar
+# Keep the manual test suite, never source programs from the user's disk at boot.
+rm -f "$target/etc/init.d/S99-auto-reboot"
