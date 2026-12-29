@@ -1,0 +1,39 @@
+#!/bin/sh
+# Do not stall rcS or create a permanent dependency on a healthy display.
+# Each worker checks the session token again under lock before making changes.
+enabled=/run/pgs-late.enabled
+late=/usr/libexec/pgs
+
+run_late() {
+    tries=0
+    while [ "$tries" -lt 40 ] && [ ! -f /run/pgs-session/foreground-ready ]; do
+        sleep 0.2
+        tries=$((tries + 1))
+    done
+    exec 9>/run/pgs-late.lock
+    flock 9
+    [ "$(cat "$enabled" 2>/dev/null)" = "$$" ] || exit 0
+    for task in "$late/alsa-init" "$late/irqbalance"; do
+        [ -x "$task" ] || continue
+        "$task" start 9>&- || logger -t pgs-late "Failed: $task"
+    done
+    /etc/init.d/S04swap prepare 9>&- || logger -t pgs-late "Swap unavailable"
+}
+
+exec 9>/run/pgs-late.lock
+flock 9
+case "$1" in
+    start)
+        [ ! -e "$enabled" ] || exit 0
+        echo "$$" > "$enabled"
+        (exec 9>&- </dev/null >/dev/null 2>&1; run_late) &
+        ;;
+    stop)
+        rm -f "$enabled"
+        if [ -x "$late/irqbalance" ] && [ -s /run/irqbalance.pid ]; then
+            start-stop-daemon -K -q -o -p /run/irqbalance.pid -x /usr/sbin/irqbalance
+            rm -f /run/irqbalance.pid
+        fi
+        ;;
+    *) echo "Usage: $0 {start|stop}" >&2; exit 1 ;;
+esac

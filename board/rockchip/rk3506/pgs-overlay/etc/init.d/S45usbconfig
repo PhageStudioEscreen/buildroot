@@ -26,6 +26,8 @@ configure() {
     else
         adb=on; rndis=on
     fi
+    modprobe usb_f_rndis
+    modprobe usb_f_fs
     grep -qs ' /sys/kernel/config configfs ' /proc/mounts || mount -t configfs none /sys/kernel/config
     strings=$gadget/strings/0x409
     mkdir -p "$strings" "$config/strings/0x409"

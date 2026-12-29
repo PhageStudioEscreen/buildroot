@@ -3,6 +3,7 @@
 set -eu
 umask 077
 ready=/run/escreen-data-ready
+degraded=/run/escreen-imports-incomplete
 
 mounted() {
     [ ! -L /userdata ] && [ "$(stat -c %d /userdata)" != "$(stat -c %d /)" ] || return 1
@@ -46,6 +47,7 @@ publish() {
     if same_directory "$1" "$2"; then return 0; fi
     if [ -n "$(ls -A "$2")" ]; then
         echo "Preserving non-empty /userdata/$2; merge into /userdata/$1 before enabling this import" >&2
+        touch "$degraded"
         return 0
     fi
     mount --bind "$1" "$2"
@@ -69,14 +71,15 @@ case "$action" in
         fi
         ;;
     start)
-        rm -f "$ready"
+        rm -f "$ready" "$degraded"
         mounted || { echo "Skipping user storage: userdata not mounted read-write" >&2; exit 1; }
         cd /userdata
         gid=$(id -g escreen)
         ;;
+    imports-status) [ -f "$ready" ] && [ ! -e "$degraded" ] && mounted || exit 1; exit 0 ;;
     status) [ -f "$ready" ] && mounted || exit 1; exit 0 ;;
     stop)
-        rm -f "$ready"
+        rm -f "$ready" "$degraded"
         mounted || exit 0
         cd /userdata
         unpublish public/packages pgs/inbox
@@ -84,7 +87,7 @@ case "$action" in
         unpublish public/apps/keyboard/themes themes
         exit 0
         ;;
-    *) echo "Usage: $0 {start|status|stop}" >&2; exit 1 ;;
+    *) echo "Usage: $0 {start|status|imports-status|stop}" >&2; exit 1 ;;
 esac
 
 for dir in lib lib/samba pgs pgs/apps pgs/system pgs/cache pgs/backups; do

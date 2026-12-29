@@ -15,3 +15,12 @@ rm -f "$target/etc/samba/smbpasswd" "$target"/etc/ssh/ssh_host_*_key \
 rm -f "$target"/rockchip-test/rockchip-test-*.tar
 # Keep the manual test suite, never source programs from the user's disk at boot.
 rm -f "$target/etc/init.d/S99-auto-reboot"
+
+# Wait for the board's UART input rather than unrelated storage/network probes.
+udev=$target/etc/init.d/S10udev
+sed -i 's!udevadm settle --timeout=30!udevadm settle --timeout=2 --exit-if-exists=/dev/input/by-path/platform-ff0d0000.serial-event-mouse!' "$udev"
+grep -q 'udevadm settle --timeout=2 --exit-if-exists=' "$udev"
+mkdir -p "$target/usr/libexec/pgs"
+if [ -f "$target/etc/init.d/S11alsa-utils" ]; then
+    mv "$target/etc/init.d/S11alsa-utils" "$target/usr/libexec/pgs/alsa-init"
+fi

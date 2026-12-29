@@ -14,7 +14,9 @@ swap_active() {
 }
 
 case "$1" in
-    start)
+    start|prepare)
+        # Defer first allocation until the foreground is visible.
+        [ "$1" = prepare ] || [ -e "$swapfile" ] || exit 0
         swap_active && exit 0
 
         # S00mountall mounts and grows userdata. Never fall back to rootfs.

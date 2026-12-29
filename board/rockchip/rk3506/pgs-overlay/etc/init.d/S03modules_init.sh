@@ -1,28 +1,13 @@
 #!/bin/sh
-#
-# Modules init
-#
-
-
-# modprobe takes module names, not file names: basename must strip the .ko suffix
-start() {
-	find /lib/modules/$(uname -r)/kernel/ -name "*.ko" | xargs -I {} sh -c 'modprobe $(basename {} .ko)'
-}
-
-stop() {
-	find /lib/modules/$(uname -r)/kernel/ -name "*.ko" | xargs -I {} sh -c 'modprobe -r $(basename {} .ko)'
-}
-
+# rcS sources .sh files. Only board inputs and the USB PHY are on the
+# critical path. eudev coldplug loads devices by modalias and modprobe
+# resolves dependencies; don't initialize every optional/self-test module.
 case "$1" in
-	start)
-		start
-		;;
-	#stop)
-	#	stop
-	#	;;
-	*)
-		echo "Usage: $0 {start|stop|restart}"
-		exit 1
+    start)
+        for module in uart-hid-of phy-rockchip-inno-usb2 dwc2; do
+            modprobe "$module" || echo "Early module unavailable: $module" >&2
+        done
+        ;;
+    stop) : ;;
+    *) echo "Usage: $0 {start|stop}" >&2; exit 1 ;;
 esac
-
-exit $?
