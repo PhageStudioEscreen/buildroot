@@ -39,6 +39,20 @@ fi
 grep -q '/usr/libexec/pgs/lease' "$hook"
 sh -n "$hook"
 
+# Changing BR2_TARGET_LOCALTIME alone does not invalidate tzdata's install
+# stamp. Reconcile only the image tree, never a running device's preference.
+zone=$(sed -n 's/^BR2_TARGET_LOCALTIME="\([^"]*\)"$/\1/p' "${BR2_CONFIG:?}")
+case "$zone" in
+    Asia/Shanghai|Asia/Tokyo|Etc/UTC) ;;
+    *) echo "Unsupported PGS timezone: $zone" >&2; exit 1 ;;
+esac
+for name in Asia/Shanghai Asia/Tokyo Etc/UTC; do
+    test -s "$target/usr/share/zoneinfo/$name" || { echo "Missing time zone: $name" >&2; exit 1; }
+done
+ln -sfn "../usr/share/zoneinfo/$zone" "$target/etc/localtime"
+rm -f "$target/etc/timezone"
+printf '%s\n' "$zone" > "$target/etc/timezone"
+
 # Keep the sntp CLI but avoid a second, blocking clock setter before networking.
 rm -f "$target/etc/init.d/S48sntp"
 if [ -f "$target/etc/init.d/S49ntp" ]; then
