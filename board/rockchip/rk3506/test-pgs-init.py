@@ -64,6 +64,29 @@ esac''')
     def log(self):
         return (self.root / "log").read_text()
 
+    def test_factory_timezone_after_incremental_build(self):
+        board = OVERLAY.parent
+        config = board.parents[2] / "configs/rockchip_rk3506_pgs_defconfig"
+        root = self.root
+        (root / "THIS_IS_NOT_YOUR_ROOT_FILESYSTEM").touch()
+        (root / "etc/wpa_supplicant.conf").touch()
+        self.fake("etc/init.d/S10udev", "udevadm settle --timeout=10")
+        self.fake("usr/libexec/pgs/wait-input", "exit 0")
+        (root / "usr/share/udhcpc").mkdir(parents=True)
+        self.fake("usr/share/udhcpc/default.script", "# /usr/libexec/pgs/lease")
+        zones = root / "usr/share/zoneinfo"
+        for name in ("Asia/Shanghai", "Asia/Tokyo", "Etc/UTC"):
+            (zones / name).parent.mkdir(parents=True, exist_ok=True)
+            (zones / name).write_text(name)
+        local = root / "etc/localtime"
+        local.symlink_to("../usr/share/zoneinfo/Etc/UTC")
+        (root / "etc/timezone").write_text("Etc/UTC\n")
+        for _ in range(2):
+            subprocess.run(["sh", board / "post-build-pgs.sh", root], check=True,
+                           env={"BR2_CONFIG": str(config), "PATH": "/usr/bin:/bin"})
+            self.assertTrue(local.samefile(zones / "Asia/Shanghai"))
+            self.assertEqual((root / "etc/timezone").read_text(), "Asia/Shanghai\n")
+
     def test_both_inputs_before_release(self):
         self.install("usr/libexec/pgs/wait-input")
         base = self.root / "dev/input/by-path"
