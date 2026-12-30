@@ -1,0 +1,48 @@
+#!/bin/sh
+# The background radio service may recover an unexpected exit, not an
+# administrator's stop. Serialize both paths, including cold boot.
+set -e
+dir=/run/pgs-radio
+if [ ! -d "$dir" ]; then mkdir -m 0700 "$dir" || exit 1; fi
+[ ! -L "$dir" ] && ls -ldn "$dir" | awk '$1 == "drwx------" && $3 == 0 { ok=1 } END { exit !ok }' || exit 1
+daemon=/usr/libexec/bluetooth/bluetoothd
+pidfile=/run/bluetoothd.pid
+enabled=$dir/bluetooth.enabled
+BLUETOOTHD_ARGS="-n"
+[ ! -r /etc/default/bluetoothd ] || . /etc/default/bluetoothd
+exec 9>$dir/bluetooth.lock
+flock 9
+
+running() {
+    [ -s "$pidfile" ] && read -r pid < "$pidfile" || return 1
+    case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    [ "/proc/$pid/exe" -ef "$daemon" ]
+}
+start() {
+    touch "$enabled"
+    running && return 0
+    pidof bluetoothd >/dev/null && return 0
+    start-stop-daemon -S -q -m -b -p "$pidfile" -x "$daemon" -- $BLUETOOTHD_ARGS 9>&-
+}
+stop() {
+    rm -f "$enabled"
+    if running; then
+        start-stop-daemon -K -q -p "$pidfile" -x "$daemon"
+        i=0
+        while running; do
+            i=$((i+1))
+            [ "$i" -le 50 ] || return 1
+            sleep 0.1
+        done
+    fi
+    rm -f "$pidfile"
+}
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    recover) [ ! -f "$enabled" ] || start ;;
+    restart) stop; start ;;
+    status) running ;;
+    reload) running && start-stop-daemon -K -q -s HUP -p "$pidfile" -x "$daemon" ;;
+    *) echo "Usage: $0 {start|stop|restart|status|reload}" >&2; exit 1 ;;
+esac
