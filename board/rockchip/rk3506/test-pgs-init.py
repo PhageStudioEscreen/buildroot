@@ -50,7 +50,7 @@ esac''')
 
     def install(self, name):
         text = (OVERLAY / name).read_text()
-        for prefix in ["/usr/libexec/pgs", "/etc/", "/sys/class/net/", "/dev/input/", "/dev/dri/", "/run/", "/tmp/"]:
+        for prefix in ["/usr/sbin/pgs-radio", "/usr/libexec/pgs", "/etc/", "/sys/class/net/", "/dev/input/", "/dev/dri/", "/run/", "/tmp/"]:
             text = text.replace(prefix, "@ROOT@" + prefix)
         dest = self.root / name
         dest.write_text(text.replace("@ROOT@", str(self.root)))
@@ -174,6 +174,23 @@ esac''')
         self.assertNotIn("eth0", self.log())
         self.invoke("S99wpa-supplicant", "add")
         self.assertEqual(self.log().count("supplicant -B"), 1)
+
+    def test_bluez_recovery_respects_stop(self):
+        self.install("etc/init.d/S40bluetoothd")
+        self.fake("bin/ls", 'echo "drwx------ 2 0 0"')
+        self.fake("bin/pidof", 'test -f "$FIX/live"')
+        self.invoke("S40bluetoothd", "recover")
+        self.assertFalse(self.log())
+        self.invoke("S40bluetoothd", "start")
+        (self.root / "live").touch()
+        self.invoke("S40bluetoothd", "recover")
+        self.assertEqual(self.log().count("start-stop-daemon"), 1)
+        (self.root / "live").unlink()
+        self.invoke("S40bluetoothd", "recover")
+        self.assertEqual(self.log().count("start-stop-daemon"), 2)
+        self.invoke("S40bluetoothd", "stop")
+        self.invoke("S40bluetoothd", "recover")
+        self.assertEqual(self.log().count("start-stop-daemon"), 2)
 
     def test_audio_waits_for_foreground_and_bluez(self):
         self.install("etc/init.d/S90bluealsa")

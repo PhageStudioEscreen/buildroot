@@ -23,6 +23,8 @@ start() {
     rm -f "$pidfile"
     ip link set dev wlan0 up
     /sbin/wpa_supplicant -B -qq -P "$pidfile" -i wlan0 -c "$conf" 9>&-
+    # pgs-radio owns the address through UI exit and subsequent associations.
+    [ ! -x /usr/sbin/pgs-radio ] || return 0
     grep -Eq '^[[:space:]]*network=[{]' "$conf" || return 0
     rm -f /run/pgs-wlan0.connected
     touch "$auto"
@@ -58,7 +60,9 @@ exec 9>/run/pgs-wlan0.lock
 flock 9
 case "$1" in
     start) touch "$enabled"; start ;;
-    add) [ ! -e "$enabled" ] || start ;;
+    add|recover)
+        if [ -f "$enabled" ] && [ ! -e /run/pgs-radio/wlan.hold ]; then start; fi
+        ;;
     stop) stop ;;
     restart) stop; touch "$enabled"; start ;;
     status) running ;;

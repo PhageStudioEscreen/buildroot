@@ -13,6 +13,8 @@ registry=$(dirname "$work")/.pgs-escreen-apps
 test -f "$target/THIS_IS_NOT_YOUR_ROOT_FILESYSTEM"
 test -x "$stage/usr/sbin/pgs-settingsd"
 test -x "$stage/usr/sbin/pgs-session"
+test -x "$stage/usr/sbin/pgs-radio"
+test -x "$stage/etc/init.d/S41pgs-radio"
 test -x "$stage/etc/init.d/S31pgs-settingsd"
 test -s "$stage/etc/dbus-1/system.d/com.pgs.Settings1.conf"
 test -s "$stage/etc/pgs/defaults.json"
