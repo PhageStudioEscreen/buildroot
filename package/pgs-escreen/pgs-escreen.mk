@@ -60,6 +60,16 @@ define PGS_ESCREEN_INSTALL_TARGET_CMDS
 		"$(@D)" "$(TARGET_READELF)"
 endef
 
+# Buildroot compiles these with the target Python version at target-finalize.
+# The startup hook only enables urllib SOCKS5 for opted-in desktop sessions.
+define PGS_ESCREEN_INSTALL_PROXY
+	$(INSTALL) -D -m 0644 $(@D)/services/settingsd/proxy/pgs_proxy.py \
+		$(TARGET_DIR)/usr/lib/python$(PYTHON3_VERSION_MAJOR)/site-packages/pgs_proxy.py
+	$(INSTALL) -D -m 0644 $(@D)/services/settingsd/proxy/pgs_proxy.pth \
+		$(TARGET_DIR)/usr/lib/python$(PYTHON3_VERSION_MAJOR)/site-packages/pgs_proxy.pth
+endef
+PGS_ESCREEN_POST_INSTALL_TARGET_HOOKS += PGS_ESCREEN_INSTALL_PROXY
+
 define PGS_ESCREEN_INSTALL_INIT_SYSV
 	$(INSTALL) -m 0755 -D package/pgs-escreen/S32escreen \
 		$(TARGET_DIR)/etc/init.d/S32escreen
