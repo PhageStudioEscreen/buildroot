@@ -25,10 +25,13 @@ define PGS_ESCREEN_SYNC_SOURCE
 		--exclude=.git --exclude=__pycache__ --exclude=node_modules \
 		--exclude=.venv --exclude=.aws --exclude=.codex --exclude=.agents \
 		--exclude='.env*' --exclude='*.key' --exclude=build --exclude='build-*' \
-		--include=/Makefile --include=/CMakeLists.txt --include=/preinstall.json \
+		--include=/Makefile --include=/CMakeLists.txt --include=/preinstall.json --include=/release.json \
 		--include=/lv_conf.h --include=/cmake/ --include=/apps/ --include=/lvgl/ \
 		--include=/modules/ --include=/services/ --include=/utils/ --include=/xkb/ \
 		--include=/tools/ --include=/tools/pgs-pkg --include=/tools/pgs_pkg/ \
+		--include=/tools/developer_registry.py --include=/tools/ci/ \
+		--include=/tools/ci/release_manifest.py --exclude='/tools/ci/*' \
+		--include=/developers/ --include=/developers/registry.json --exclude='/developers/*' \
 		--exclude='/tools/*' --exclude='/*' "$(SRCDIR)/" "$(@D)/"
 endef
 PGS_ESCREEN_POST_RSYNC_HOOKS += PGS_ESCREEN_SYNC_SOURCE
