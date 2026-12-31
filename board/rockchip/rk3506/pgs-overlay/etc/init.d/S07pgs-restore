@@ -1,0 +1,7 @@
+#!/bin/sh
+# Before settingsd, radio and applications. Never hold up startup on the normal path.
+[ "${1:-}" = start ] || exit 0
+state=/userdata/pgs/backups/history-v1
+[ -f "$state/restore" ] || exit 0
+/etc/init.d/S06escreen-data status || exit 0
+/usr/bin/pgs-backup --boot >/dev/null || logger -t pgs-backup "Restore not confirmed; inspect backup history"
