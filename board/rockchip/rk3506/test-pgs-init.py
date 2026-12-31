@@ -50,7 +50,7 @@ esac''')
 
     def install(self, name):
         text = (OVERLAY / name).read_text()
-        for prefix in ["/usr/sbin/pgs-radio", "/usr/libexec/pgs", "/etc/", "/sys/class/net/", "/dev/input/", "/dev/dri/", "/run/", "/tmp/"]:
+        for prefix in ["/usr/bin/pgs-backup", "/userdata/", "/usr/sbin/pgs-radio", "/usr/libexec/pgs", "/etc/", "/sys/class/net/", "/dev/input/", "/dev/dri/", "/run/", "/tmp/"]:
             text = text.replace(prefix, "@ROOT@" + prefix)
         dest = self.root / name
         dest.write_text(text.replace("@ROOT@", str(self.root)))
@@ -63,6 +63,48 @@ esac''')
 
     def log(self):
         return (self.root / "log").read_text()
+
+    def test_restore_only_after_user_storage(self):
+        self.install("etc/init.d/S07pgs-restore")
+        (self.root/"usr/bin").mkdir()
+        self.fake("usr/bin/pgs-backup", 'echo "$1" >> "$FIX/log"')
+        self.invoke("S07pgs-restore", "start")
+        history = self.root/"userdata/pgs/backups/history-v1"
+        history.mkdir(parents=True)
+        (history/"restore").touch()
+        self.invoke("S07pgs-restore", "start")
+        self.assertFalse(self.log())
+        (self.root/"data").touch()
+        self.invoke("S07pgs-restore", "start")
+        self.invoke("S07pgs-restore", "stop")
+        self.assertEqual(self.log(), "--boot\n")
+
+    def test_single_periodic_backup_worker(self):
+        self.install("etc/init.d/S98pgs-backup")
+        (self.root/"usr/bin").mkdir()
+        self.fake("usr/bin/pgs-backup", 'echo "$1" >> "$FIX/log"')
+        self.fake("bin/sleep", '/bin/sleep 0.05')
+        history = self.root/"userdata/pgs/backups/history-v1"
+        history.mkdir(parents=True)
+        self.invoke("S98pgs-backup", "start")
+        try:
+            token = self.root/"run/pgs-backup.active"
+            pid = token.read_text()
+            self.invoke("S98pgs-backup", "start")
+            self.assertEqual(pid, token.read_text())
+            time.sleep(.15)
+            self.assertFalse(self.log())
+            (history/"schedule").touch()
+            for _ in range(80):
+                if self.log(): break
+                time.sleep(.025)
+            self.assertIn("--tick", self.log())
+        finally:
+            self.invoke("S98pgs-backup", "stop")
+        time.sleep(.15)
+        final = self.log()
+        time.sleep(.15)
+        self.assertEqual(self.log(), final)
 
     def test_factory_timezone_after_incremental_build(self):
         board = OVERLAY.parent

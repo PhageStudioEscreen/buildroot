@@ -1,0 +1,175 @@
+"""Manual O2 handoff. Confirm an already verified release; no arbitrary image, key or device arguments."""
+
+import os
+import subprocess
+from pathlib import Path
+import time
+
+import manifest
+import schedule
+import transfer
+import transaction as tx
+import preserve
+from storage import Problem, require, locked, read, digest, atomic, encode
+
+
+def artifact(folder, key, channel, timestamp, token, source, pulse=lambda: None):
+    raw = read(folder / "verified.json", manifest.MAX_FEED, private=True)
+    body, actual = manifest.verify(raw, timestamp, key, channel)
+    require(token == actual and body["release"], "CHANGED")
+    item = body["release"]
+    require(manifest.version(item["version"]) > manifest.version(source), "DOWNGRADE")
+    for part, info in item["images"].items():
+        transfer.verify(folder / (part + ".gz"), info, pulse)
+    return item
+
+
+def configured():
+    return any(
+        p.read_text().strip() == "configured" for p in Path("/sys/class/udc").glob("*/state")
+    ) or any(p.read_text().strip() == "1" for p in Path("/sys/class/power_supply").glob("*/online"))
+
+
+def arm(client, token, target, rescue):
+    import service
+
+    with locked(client.folder), tx.partition("misc", True) as misc:
+        before = client.status()
+        require(
+            before.get("phase") == "verified"
+            and before.get("token") == token
+            and before.get("version") == target,
+            "CHANGED",
+        )
+        last = tx.read_journal(misc)
+        require(not last or last["phase"] in ("healthy", "rolled_back", "cancelled", "provisioned"), "BUSY")
+        require(tx.chunk(misc, 32, tx.BCB) == bytes(32) and configured(), "NOT_READY")
+        with tx.partition("boot") as boot:
+            expected = tx.seal(boot)
+            require(all(tx.chunk(misc, 512, i) == expected for i in tx.SEALS), "BAD_BOOT")
+        with tx.partition("recovery") as fd:
+            n = rescue["bytes"]
+            require(
+                0 < n <= tx.SIZES["recovery"] and tx.hash_stream(fd, n) == rescue["sha256"], "BAD_RECOVERY"
+            )
+        require(client.current and schedule.ready_clock(), "CLOCK")
+        item = artifact(client.folder, client.key, client.channel, int(time.time()), token, client.current)
+        require(item["version"] == target, "CHANGED")
+        transfer.space(client.folder, (1408 + 128) * tx.MIB)
+        home = Path("/userdata/pgs/backups")
+        with locked(home):
+            history = service.Service(Path("/"), (tx.MEDIA / "device/cid").read_text().strip().lower())
+            require(not history.pending(), "BUSY")
+            groups, invalid = history.catalog.available()
+            require(not invalid and groups, "BAD_PROFILE")
+            meta = history.create(groups, "系统升级前 " + client.current + " → " + target)
+            key = meta["id"]
+            history.request(dict(op="protect", id=key, value=True))
+            require(history.store.verify(key)["protected"], "BAD_BACKUP")
+            with history.catalog.guard(["sources", "wifi"]):
+                snapshot = preserve.describe(Path("/"))
+                require(client.fetch()[2] == token and configured(), "CHANGED")
+                job = dict(
+                    revision=last["revision"] if last else 0,
+                    source=client.current,
+                    target=target,
+                    token=token,
+                    channel=client.channel,
+                    accepted=int(time.time()),
+                    device=tx.identity(),
+                    profile=snapshot,
+                    history=key,
+                    official=digest(read(Path("/") / preserve.KEY)),
+                    attempts=0,
+                )
+                tx.save(misc, job, "armed")
+                os.sync()
+                tx.command(misc, tx.RECOVER)
+                return {"status": "reboot_required", "target": target, "backup": key}
+
+
+def trial():
+    # Called only on provisioned devices. Never change the partition layout
+    # or interpret an unrelated Rockchip message as a request to roll back.
+    from updater import device
+
+    client = device()
+    with tx.partition("misc", True) as fd:
+        job = tx.read_journal(fd)
+        if not job or job["phase"] != "trial":
+            return
+        require(job["device"] == tx.identity() and client.current == job["target"], "WRONG_DEVICE")
+        job["attempts"] += 1
+        tx.save(fd, job, "trial")
+        for _ in range(60):
+            if (
+                Path("/run/pgs-session/foreground-ready").is_file()
+                and Path("/run/dbus/system_bus_socket").is_socket()
+                and Path("/run/pgs-watchdog.pid").exists()
+                and Path("/sys/class/drm/card0-DSI-1/enabled").read_text().strip() == "enabled"
+                and os.access("/etc", os.W_OK)
+            ):
+                tx.save(fd, job, "healthy")
+                atomic(
+                    client.folder / "result.json",
+                    encode(
+                        dict(
+                            status="healthy",
+                            version=client.current,
+                            history=job["history"],
+                            attempts=job["attempts"],
+                        )
+                    ),
+                )
+                return
+            time.sleep(1)
+        if job["attempts"] >= 2:
+            tx.save(fd, job, "rollback")
+            tx.command(fd, tx.RECOVER)
+        os.sync()
+        os.execl("/sbin/reboot", "reboot")
+
+
+def recovery_config(channel):
+    path = Path("/etc/escreen-recovery.json")
+    if not path.exists():
+        return None
+    obj = manifest.decode(read(path, 1024))
+    if (
+        not isinstance(obj, dict)
+        or obj.get("channel") != channel
+        or not isinstance(obj.get("sha256"), str)
+        or not manifest.HEX.fullmatch(obj["sha256"])
+        or type(obj.get("bytes")) is not int
+        or not 0 < obj["bytes"] <= tx.SIZES["recovery"]
+    ):
+        return None
+    return obj
+
+
+def confirm(client, req):
+    require(
+        set(req) == {"op", "token", "confirm"}
+        and isinstance(req["token"], str)
+        and manifest.HEX.fullmatch(req["token"])
+        and type(req["confirm"]) is str,
+        "BAD_INPUT",
+    )
+    rescue = recovery_config(client.channel)
+    require(rescue and client.current, "NOT_PROVISIONED")
+    status = client.status()
+    require(
+        status["phase"] == "verified"
+        and status["token"] == req["token"]
+        and status["version"] == req["confirm"],
+        "CHANGED",
+    )
+    try:
+        arm(client, req["token"], req["confirm"], rescue)
+        os.sync()
+        # A successful BusyBox return is a reboot request, not an install receipt.
+        subprocess.run(["/sbin/reboot"], check=True, timeout=8)
+        return client.save("rebooting")
+    except (OSError, subprocess.SubprocessError) as exc:
+        # Do not re-arm on an uncertain reboot. BCB remains authoritative.
+        raise Problem("UNKNOWN") from exc

@@ -1,0 +1,7 @@
+#!/bin/sh
+# The recovery installer provisions this flag on the new root only.
+[ "$1" = start ] && [ -f /etc/escreen-trial ] || exit 0
+(
+    exec </dev/null >/dev/null 2>&1
+    /usr/bin/pgs-ota --health || logger -t pgs-ota "Trial not confirmed"
+) &

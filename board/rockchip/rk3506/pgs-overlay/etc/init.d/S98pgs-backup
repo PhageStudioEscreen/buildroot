@@ -1,0 +1,26 @@
+#!/bin/sh
+# No resident Python process. A single shell wakes every five minutes.
+set -eu
+token=/run/pgs-backup.active
+schedule=/userdata/pgs/backups/history-v1/schedule
+exec 9>/run/pgs-backup.init
+flock 9
+case "${1:-}" in
+    start)
+        if [ -s "$token" ] && kill -0 "$(cat "$token")" 2>/dev/null; then exit 0; fi
+        (
+            exec 9>&- </dev/null >/dev/null 2>&1
+            # In a POSIX subshell $$ remains the parent's PID. Compare via /proc/self.
+            read -r worker _ < /proc/self/stat
+            while sleep 300; do
+                [ "$(cat "$token")" = "$worker" ] || exit 0
+                [ -f "$schedule" ] || continue
+                /usr/bin/pgs-backup --tick || logger -t pgs-backup "Automatic backup not confirmed"
+            done
+        ) &
+        echo "$!" >"$token"
+        ;;
+    stop) rm -f "$token" ;;
+    restart) rm -f "$token"; exec 9>&-; exec "$0" start ;;
+    *) exit 1 ;;
+esac
