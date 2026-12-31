@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import struct
 import sys
 import tempfile
@@ -116,6 +117,66 @@ class Journal(unittest.TestCase):
                 u.request(req)
             arm.assert_called_once()
             reboot.assert_called_once()
+
+    def migration_tree(self):
+        old, saved, new = (self.root / x for x in ("old", "saved", "new"))
+        for root in (old, new):
+            for path in (preserve.SERVICES, preserve.APPS, preserve.LIBS):
+                (root / path).mkdir(parents=True)
+            (root / preserve.APPS / "menu").mkdir()
+        (old / preserve.LIBS / "core1").write_bytes(b"old")
+        (new / preserve.LIBS / "core2").write_bytes(b"new")
+        slot = new / preserve.APPS / "removed"
+        slot.mkdir()
+        name = "com.pgsapp.removed.service"
+        (slot / name).write_text("factory")
+        link = new / preserve.SERVICES / name
+        link.symlink_to("../../../lib/pgs/apps/removed/" + name)
+        saved.mkdir()
+        # Keep the real traversal, modes, content, link and filesystem checks.
+        # Only emulate ownership for these unprivileged temporary directories.
+        original = Path.lstat
+
+        def owner(path):
+            st = original(path)
+            return SimpleNamespace(st_uid=0, st_mode=st.st_mode, st_dev=st.st_dev, st_nlink=st.st_nlink)
+
+        for p in (patch.object(Path, "lstat", owner), patch("preserve.os.sync")):
+            p.start()
+            self.addCleanup(p.stop)
+        preserve.copy(old, saved)
+        return saved, new, slot, link, preserve.describe(old)
+
+    def test_removed_factory_app_and_new_runtime(self):
+        saved, new, slot, link, pin = self.migration_tree()
+        preserve.restore(saved, new, pin)
+        self.assertFalse(slot.exists())
+        self.assertFalse(os.path.lexists(link))
+        self.assertTrue((new / preserve.APPS / "menu").is_dir())
+        self.assertEqual((new / preserve.LIBS / "core1").read_bytes(), b"old")
+        self.assertEqual((new / preserve.LIBS / "core2").read_bytes(), b"new")
+
+    def test_reject_unexpected_factory_entry_and_changed_profile(self):
+        saved, new, slot, link, pin = self.migration_tree()
+        with self.assertRaisesRegex(Problem, "BAD_PROFILE"):
+            preserve.restore(saved, new, "0" * 64)
+        link.unlink()
+        link.symlink_to("/etc/passwd")
+        with self.assertRaisesRegex(Problem, "BAD_FACTORY_SLOT"):
+            preserve.restore(saved, new, pin)
+        self.assertTrue(slot.is_dir())
+        self.assertTrue(link.is_symlink())
+
+    def test_reject_lost_new_runtime(self):
+        saved, new, slot, link, pin = self.migration_tree()
+        copy = preserve.copy
+
+        def corrupt(*args, **kw):
+            copy(*args, **kw)
+            (new / preserve.LIBS / "core2").write_bytes(b"corrupt")
+
+        with patch.object(preserve, "copy", corrupt), self.assertRaisesRegex(Problem, "RESTORE_FAILED"):
+            preserve.restore(saved, new, pin)
 
     def test_preservation(self):
         old = self.root / "old"
