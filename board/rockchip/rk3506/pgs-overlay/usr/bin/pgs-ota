@@ -1,0 +1,28 @@
+#!/usr/bin/python3 -IB
+"""Single bounded protocol shared by Setting and local diagnostics."""
+
+import json
+import os
+import sys
+
+sys.path[:0] = ["/usr/libexec/pgs/ota", "/usr/libexec/pgs/history"]
+import manifest
+import updater
+from storage import require
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        if sys.argv[1:] == ["--health"]:
+            import handoff
+            handoff.trial()
+            sys.exit(0)
+        require(sys.argv[1:] == ["request"], "BAD_INPUT")
+        data = sys.stdin.buffer.readline(513)
+        require(0 < len(data) <= 512 and data.endswith(b"\n"), "BAD_INPUT")
+        req = manifest.decode(data)
+        result = updater.device().request(req)
+        print(json.dumps(dict(ok=True, result=result), separators=(",", ":")))
+    except Exception as exc:
+        print(json.dumps(dict(ok=False, error=updater.error(exc))))
+        sys.exit(1)
