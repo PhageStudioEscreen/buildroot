@@ -40,7 +40,7 @@ def paths(root):
     yield LIBS
 
 
-def describe(root, pulse=lambda: None):
+def _inventory(root, pulse):
     rows = []
     for rel in paths(root):
         path = root / rel
@@ -64,16 +64,21 @@ def describe(root, pulse=lambda: None):
                 value = h.hexdigest()
             rows.append([str(f.relative_to(root)), stat.S_IMODE(s.st_mode), value])
             require(len(rows) <= 8192, "PROFILE_LIMIT")
-    return digest(encode(rows))
+    return rows
+
+
+def describe(root, pulse=lambda: None):
+    return digest(encode(_inventory(root, pulse)))
 
 
 def copy(root, target, *, restore=False):
+    if not restore:
+        # The user may have removed every optional application.
+        (target / APPS).mkdir(parents=True, exist_ok=True)
     for rel in paths(root):
         src = root / rel
         dst = target / rel
-        require(
-            dst.parent.resolve().is_relative_to(target.resolve()) and not dst.is_symlink(), "BAD_PROFILE"
-        )
+        require(dst.parent.resolve().is_relative_to(target.resolve()) and not dst.is_symlink(), "BAD_PROFILE")
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
             if dst.exists():
@@ -98,3 +103,41 @@ def copy(root, target, *, restore=False):
             else:
                 service.symlink_to(link)
     os.sync()
+
+
+def restore(profile, target, expected, pulse=lambda: None):
+    """Only on the freshly verified, offline target image, never the live old root."""
+    saved = _inventory(profile, pulse)
+    require(digest(encode(saved)) == expected, "BAD_PROFILE")
+    wanted = {name: (mode, value) for name, mode, value in saved}
+    del saved
+    # A new desktop may need a new runtime. Include it in readback verification
+    # without dropping the older slots used by personal apps and their backups.
+    for name, mode, value in _inventory(target, pulse):
+        if name == LIBS or name.startswith(LIBS + "/") or name == "etc/wpa_supplicant.conf":
+            wanted.setdefault(name, (mode, value))
+
+    # Do not silently undo an uninstall just because a package is preinstalled
+    # on new devices. Only prune a clean factory slot + its exact D-Bus link.
+    for rel in list(paths(target)):
+        if not rel.startswith(APPS + "/") or rel in wanted:
+            continue
+        app = target / rel
+        name = "com.pgsapp." + app.name + ".service"
+        link = target / SERVICES / name
+        require(
+            not app.name.startswith(".")
+            and app.resolve() == app
+            and not os.path.lexists(app / ".pgs-origin.json")
+            and (app / name).is_file()
+            and link.parent.resolve() == link.parent
+            and link.is_symlink()
+            and os.readlink(link) == "../../../lib/pgs/apps/" + app.name + "/" + name,
+            "BAD_FACTORY_SLOT",
+        )
+        link.unlink()
+        shutil.rmtree(app)
+    copy(profile, target, restore=True)
+    for name, mode, value in _inventory(target, pulse):
+        require(wanted.pop(name, None) == (mode, value), "RESTORE_FAILED")
+    require(not wanted, "RESTORE_FAILED")
