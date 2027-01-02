@@ -220,10 +220,54 @@ class Maintenance(unittest.TestCase):
                 self.assertEqual(tx.read_journal(self.misc), self.job)
                 self.assertEqual(tx.chunk(self.misc, 32, tx.BCB), bytes(32))
             with patch.object(handoff, "read", return_value=b"test official identity"), patch("os.sync"):
+                with patch.object(tx, "command", side_effect=OSError("cut before BCB")), self.assertRaises(OSError):
+                    handoff.arm(self.client, token, "0.9.7", rescue)
+                self.assertEqual(tx.read_journal(self.misc)["phase"], "armed")
+                self.assertEqual(tx.chunk(self.misc, 32, tx.BCB), bytes(32))
+                tx.command(self.misc, tx.RECOVER)
+                with self.assertRaisesRegex(storage.Problem, "BUSY|NOT_READY"):
+                    handoff.arm(self.client, token, "0.9.7", rescue)
+                tx.command(self.misc, bytes(32))
+                # Fresh, fully revalidated user consent, not background replay.
+                with patch.object(tx, "identity", return_value="other"), self.assertRaises(storage.Problem):
+                    handoff.arm(self.client, token, "0.9.7", rescue)
                 handoff.arm(self.client, token, "0.9.7", rescue)
             self.assertEqual(len(self.store.ids()), 2)
             self.assertEqual(tx.read_journal(self.misc)["history"], self.store.ids()[0])
             self.assertEqual(tx.chunk(self.misc, 32, tx.BCB), tx.RECOVER)
+
+    def test_interrupted_trial_rollback_only_resumes_its_own_boot_request(self):
+        job = dict(self.job, attempts=2)
+        tx.save(self.misc, job, "rollback")
+        with (patch.object(updater, "device", return_value=self.client),
+              patch.object(os, "sync"), patch.object(os, "execl") as reboot):
+            os.pwrite(self.misc, b"unrelated", tx.BCB)
+            with self.assertRaises(storage.Problem):
+                handoff.trial()
+            reboot.assert_not_called()
+            self.assertEqual(tx.chunk(self.misc, 9, tx.BCB), b"unrelated")
+            os.pwrite(self.misc, bytes(32), tx.BCB)
+            handoff.trial()
+            reboot.assert_called_once_with("/sbin/reboot", "reboot")
+            self.assertEqual(tx.chunk(self.misc, 32, tx.BCB), tx.RECOVER)
+            self.assertEqual(tx.read_journal(self.misc), job)
+
+    def test_receipt_failure_never_commits_healthy(self):
+        # A failed write or cut at the receipt boundary must be recoverable.
+        job = dict(self.job, attempts=0)
+        tx.save(self.misc, job, "trial")
+        (self.base / "result.json").unlink()
+        with (patch.object(updater, "device", return_value=self.client),
+              patch.object(handoff, "Path") as path, patch.object(os, "access", return_value=True)):
+            path.return_value.read_text.return_value = "enabled"
+            with patch.object(handoff, "atomic", side_effect=OSError("power loss")), self.assertRaises(OSError):
+                handoff.trial()
+            self.assertEqual(tx.read_journal(self.misc)["phase"], "trial")
+            with self.assertRaisesRegex(storage.Problem, "NOT_READY"):
+                upkeep.review(self.client)
+            handoff.trial()
+            self.assertEqual(tx.read_journal(self.misc)["phase"], "healthy")
+            self.assertTrue(upkeep.review(self.client)["archivable"])
 
     def test_space_before_download_confirm_and_offline_import(self):
         with patch.dict(tx.SIZES, boot=32*tx.MIB, rootfs=1376*tx.MIB):

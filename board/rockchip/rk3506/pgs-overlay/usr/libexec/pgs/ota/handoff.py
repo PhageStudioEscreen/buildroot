@@ -11,7 +11,7 @@ import transfer
 import transaction as tx
 import preserve
 import upkeep
-from storage import Problem, require, locked, read, digest, atomic, encode
+from storage import ID, Problem, require, locked, read, digest, atomic, encode
 
 
 def artifact(folder, key, channel, timestamp, token, source, pulse=lambda: None):
@@ -70,8 +70,19 @@ def arm(client, token, target, rescue):
             "CHANGED",
         )
         last = tx.read_journal(misc)
-        require(not last or last["phase"] in ("healthy", "rolled_back", "cancelled", "provisioned"), "BUSY")
         require(tx.chunk(misc, 32, tx.BCB) == bytes(32) and configured(), "NOT_READY")
+        # Power may have failed between saving 'armed' and setting the BCB.
+        # Allow only a fresh confirmation on the original, intact system.
+        # A started Recovery or any other in-flight state remains exclusive.
+        interrupted = bool(last and last["phase"] == "armed")
+        if interrupted:
+            ident = last.get("history")
+            require(last.get("device") == tx.identity() and last.get("source") == client.current
+                    and isinstance(ident, str) and ID.fullmatch(ident)
+                    and not os.path.lexists(client.folder / ("previous-" + ident))
+                    and not os.path.lexists(client.folder / (".retired-" + ident)), "BUSY")
+        else:
+            require(not last or last["phase"] in ("healthy", "rolled_back", "cancelled", "provisioned"), "BUSY")
         with tx.partition("boot") as boot:
             expected = tx.seal(boot)
             require(all(tx.chunk(misc, 512, i) == expected for i in tx.SEALS), "BAD_BOOT")
@@ -95,7 +106,7 @@ def arm(client, token, target, rescue):
                 # A late channel timeout must not leave another protected copy.
                 _, body, fresh = client.fetch()
                 require(fresh == token and configured(), "CHANGED")
-                key = upgrade_backup(history, client, last, target, token, snapshot, groups)
+                key = upgrade_backup(history, client, None if interrupted else last, target, token, snapshot, groups)
                 upkeep.check_space(client)
                 require(configured() and schedule.ready_clock(), "NOT_READY")
                 accepted = int(time.time())
@@ -127,9 +138,21 @@ def trial():
     client = device()
     with tx.partition("misc", True) as fd:
         job = tx.read_journal(fd)
-        if not job or job["phase"] != "trial":
+        if not job or job["phase"] not in ("trial", "rollback"):
             return
         require(job["device"] == tx.identity() and client.current == job["target"], "WRONG_DEVICE")
+        if job["phase"] == "rollback":
+            # A reset between recording the two failed trials and setting BCB
+            # can boot this trial again. Only complete that durable decision;
+            # Recovery still verifies both original partitions before writing.
+            require(job.get("attempts", 0) >= 2 and ID.fullmatch(job["history"]), "NOT_READY")
+            with tx.partition("boot") as boot:
+                expected = tx.seal(boot)
+                require(all(tx.chunk(fd, 512, pos) == expected for pos in tx.SEALS), "BAD_BOOT")
+            tx.command(fd, tx.RECOVER)
+            os.sync()
+            os.execl("/sbin/reboot", "reboot")
+            return
         job["attempts"] += 1
         tx.save(fd, job, "trial")
         for _ in range(60):
@@ -140,7 +163,8 @@ def trial():
                 and Path("/sys/class/drm/card0-DSI-1/enabled").read_text().strip() == "enabled"
                 and os.access("/etc", os.W_OK)
             ):
-                tx.save(fd, job, "healthy")
+                # A healthy journal must always have a durable matching receipt.
+                # A receipt on its own cannot authorize removal of the fallback.
                 atomic(
                     client.folder / "result.json",
                     encode(
@@ -152,6 +176,7 @@ def trial():
                         )
                     ),
                 )
+                tx.save(fd, job, "healthy")
                 return
             time.sleep(1)
         if job["attempts"] >= 2:
