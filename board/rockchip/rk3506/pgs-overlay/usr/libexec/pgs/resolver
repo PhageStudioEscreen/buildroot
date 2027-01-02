@@ -20,3 +20,6 @@ for server in "$@"; do
 done
 chmod 0644 "$tmp"
 mv -fT "$tmp" "$file"
+if [ "$#" -gt 0 ] && [ -x /usr/libexec/pgs/ntp-online ]; then
+    /usr/libexec/pgs/ntp-online 7>&- </dev/null >/dev/null 2>&1 &
+fi

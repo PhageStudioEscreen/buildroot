@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Host-only boot regressions. All devices, leases and service calls are fixtures."""
 from pathlib import Path
+import re
+import runpy
 import shutil
 import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 OVERLAY = Path(__file__).resolve().parent / "pgs-overlay"
 
@@ -50,10 +53,12 @@ esac''')
 
     def install(self, name):
         text = (OVERLAY / name).read_text()
-        for prefix in ["/usr/bin/pgs-backup", "/userdata/", "/usr/sbin/pgs-radio", "/usr/libexec/pgs", "/etc/", "/sys/class/net/", "/dev/input/", "/dev/dri/", "/run/", "/tmp/"]:
-            text = text.replace(prefix, "@ROOT@" + prefix)
+        # Rewrite each prefix once: /var/run must not become /var/<fixture>/run.
+        prefixes = ("/usr/bin/pgs-backup", "/userdata/", "/usr/sbin/pgs-radio", "/usr/libexec/pgs",
+                    "/etc/", "/sys/class/net/", "/dev/input/", "/dev/dri/", "/var/", "/run/", "/tmp/")
+        text = re.sub("|".join(map(re.escape, prefixes)), lambda m: str(self.root) + m[0], text)
         dest = self.root / name
-        dest.write_text(text.replace("@ROOT@", str(self.root)))
+        dest.write_text(text)
         dest.chmod(0o755)
 
     def invoke(self, name, *args, success=True, **env):
@@ -178,12 +183,15 @@ if [ -z "${SKIP_ALIAS:-}" ]; then echo generated > "$2/lib/modules/$3/modules.al
         (self.root / "data").touch()
         self.invoke("S60netdevice", "add", "usb0")
         self.assertIn("smbd -- -D", self.log())
+        for name in ("log", "lock", "cache", "run"):
+            self.assertTrue((self.root / "var" / name / "samba").is_dir())
         self.assertEqual(self.log().count("address add"), 1)
         self.invoke("S91smb", "stop")
         self.invoke("S60netdevice", "add", "usb0")
         self.assertEqual(self.log().count("smbd -- -D"), 1)
 
     def test_route_metrics_and_dns(self):
+        self.fake("usr/libexec/pgs/ntp-online", 'echo ntp >> "$FIX/ntp-events"')
         for iface, n in [("eth0", 1), ("wlan0", 2)]:
             self.invoke("lease", "bound", interface=iface, ip=f"192.0.{n}.7", router=f"192.0.{n}.1",
                         subnet="255.255.255.0", dns=f"192.0.{n}.53")
@@ -193,6 +201,32 @@ if [ -z "${SKIP_ALIAS:-}" ]; then echo generated > "$2/lib/modules/$3/modules.al
         self.assertEqual(len(dns.read_text().splitlines()), 2)
         self.invoke("lease", "deconfig", interface="wlan0")
         self.assertEqual(dns.read_text(), "nameserver 192.0.1.53 # eth0\n")
+        events = self.root / "ntp-events"
+        for _ in range(30):
+            if events.exists() and len(events.read_text().splitlines()) >= 2:
+                break
+            time.sleep(0.02)
+        self.assertEqual(events.read_text().splitlines(), ["ntp", "ntp"])
+
+    def test_ntp_refresh_only_when_stranded(self):
+        refresh = runpy.run_path(str(OVERLAY / "usr/libexec/pgs/ntp-online"))["refresh"]
+        scope = refresh.__globals__
+        stamp = self.root / "retry"
+        with patch.dict(scope, LOCK=stamp), patch.object(subprocess, "run") as restart, \
+             patch.object(subprocess, "check_output") as query:
+            with patch.dict(scope, managed=lambda: None):
+                refresh()
+                query.assert_not_called()
+            with patch.dict(scope, managed=lambda: 12):
+                for status in ("leap=00, stratum=3", "leap=11, stratum=3", "unknown"):
+                    query.return_value = status
+                    refresh()
+                restart.assert_not_called()
+                query.return_value = "leap=11, stratum=16"
+                refresh()
+                refresh()
+                restart.assert_called_once()
+                self.assertEqual(restart.call_args.args[0], ["/etc/init.d/S99zntp", "restart"])
 
     def test_saved_network(self):
         self.fake("bin/wpa_cli", 'echo "wpa_state=COMPLETED"; echo "id_str=$TAG"')
