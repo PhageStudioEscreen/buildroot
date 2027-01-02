@@ -5,7 +5,8 @@ import json
 import os
 import sys
 
-sys.path[:0] = ["/usr/libexec/pgs/ota", "/usr/libexec/pgs/history"]
+# The handoff locks application sources through the system package client.
+sys.path[:0] = ["/usr/libexec/pgs/ota", "/usr/libexec/pgs/history", "/usr/lib/pgs/tools"]
 import manifest
 import updater
 from storage import require
@@ -21,7 +22,21 @@ if __name__ == "__main__":
         data = sys.stdin.buffer.readline(513)
         require(0 < len(data) <= 512 and data.endswith(b"\n"), "BAD_INPUT")
         req = manifest.decode(data)
-        result = updater.device().request(req)
+        client = updater.device()
+        result = client.request(req)
+        if req in ({"op": "status"}, {"op": "check"}) and result["phase"] in (
+            "idle", "current", "withdrawn", "available", "verified"
+        ):
+            # Absence of an eligible rollback is not an update failure.
+            import upkeep
+            from storage import Problem
+            try:
+                plan = upkeep.review(client)
+            except (Problem, OSError):
+                pass
+            else:
+                result.update(cleanup_token=plan["token"], reclaim_mib=plan["reclaim_mib"],
+                              previous_version=plan["source"])
         print(json.dumps(dict(ok=True, result=result), separators=(",", ":")))
     except Exception as exc:
         print(json.dumps(dict(ok=False, error=updater.error(exc))))

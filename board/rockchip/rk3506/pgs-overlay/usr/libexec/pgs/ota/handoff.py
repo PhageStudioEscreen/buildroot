@@ -10,6 +10,7 @@ import schedule
 import transfer
 import transaction as tx
 import preserve
+import upkeep
 from storage import Problem, require, locked, read, digest, atomic, encode
 
 
@@ -28,6 +29,33 @@ def configured():
     return any(
         p.read_text().strip() == "configured" for p in Path("/sys/class/udc").glob("*/state")
     ) or any(p.read_text().strip() == "1" for p in Path("/sys/class/power_supply").glob("*/online"))
+
+
+def upgrade_backup(history, client, last, target, token, snapshot, groups):
+    # Already holding the history, application and WLAN locks. A prior copy
+    # belongs to this attempt only if all its inputs still match.
+    store = history.store
+    binding = store.token("ota-backup-v1", [client.current, target, token, snapshot])
+    previous = None
+    for ident in store.ids():
+        try:
+            meta = store.meta(ident)
+        except (Problem, OSError):
+            continue
+        if meta.get("upgrade") != binding:
+            continue
+        if (meta["protected"] and (not last or ident != last.get("history"))
+                and not os.path.lexists(client.folder / ("previous-" + ident))
+                and not os.path.lexists(client.folder / (".retired-" + ident))):
+            previous = store.verify(ident)
+        break
+    items = history.catalog.selection(groups)
+    created = store.create("manual", "系统升级前 " + client.current + " → " + target, items,
+                           history.catalog.capture, history.catalog.firmware(),
+                           unchanged=previous, upgrade=binding)
+    key = (created or previous)["id"]
+    require(store.verify(key)["protected"], "BAD_BACKUP")
+    return key
 
 
 def arm(client, token, target, rescue):
@@ -53,29 +81,32 @@ def arm(client, token, target, rescue):
                 0 < n <= tx.SIZES["recovery"] and tx.hash_stream(fd, n) == rescue["sha256"], "BAD_RECOVERY"
             )
         require(client.current and schedule.ready_clock(), "CLOCK")
+        upkeep.check_space(client)
         item = artifact(client.folder, client.key, client.channel, int(time.time()), token, client.current)
         require(item["version"] == target, "CHANGED")
-        transfer.space(client.folder, (1408 + 128) * tx.MIB)
         home = Path("/userdata/pgs/backups")
         with locked(home):
             history = service.Service(Path("/"), (tx.MEDIA / "device/cid").read_text().strip().lower())
             require(not history.pending(), "BUSY")
             groups, invalid = history.catalog.available()
             require(not invalid and groups, "BAD_PROFILE")
-            meta = history.create(groups, "系统升级前 " + client.current + " → " + target)
-            key = meta["id"]
-            history.request(dict(op="protect", id=key, value=True))
-            require(history.store.verify(key)["protected"], "BAD_BACKUP")
             with history.catalog.guard(["sources", "wifi"]):
                 snapshot = preserve.describe(Path("/"))
-                require(client.fetch()[2] == token and configured(), "CHANGED")
+                # A late channel timeout must not leave another protected copy.
+                _, body, fresh = client.fetch()
+                require(fresh == token and configured(), "CHANGED")
+                key = upgrade_backup(history, client, last, target, token, snapshot, groups)
+                upkeep.check_space(client)
+                require(configured() and schedule.ready_clock(), "NOT_READY")
+                accepted = int(time.time())
+                require(body["issued"] <= accepted < body["expires"], "EXPIRED")
                 job = dict(
                     revision=last["revision"] if last else 0,
                     source=client.current,
                     target=target,
                     token=token,
                     channel=client.channel,
-                    accepted=int(time.time()),
+                    accepted=accepted,
                     device=tx.identity(),
                     profile=snapshot,
                     history=key,
