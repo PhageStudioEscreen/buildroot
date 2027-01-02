@@ -5,10 +5,12 @@ import os
 from pathlib import Path
 import subprocess
 import time
+from time import sleep
 
 import manifest
 import schedule
 import transfer
+import upkeep
 from storage import Problem, atomic, directory, encode, locked, read, require
 
 DATA = Path("/userdata")
@@ -110,7 +112,7 @@ class Updater:
                 pass
         if row.get("expires", float("inf")) <= time.time():
             return dict(phase="error", current=self.current, code="EXPIRED")
-        return row
+        return upkeep.decorate(self, row)
 
     def fetch(self):
         now = int(time.time())
@@ -133,69 +135,84 @@ class Updater:
         return raw, body, token
 
     def run(self, expected=None):
-        try:
-            raw, body, token = self.fetch()
-            release = body["release"]
-            if expected:
-                require(expected == token and release, "CHANGED")
-            info = dict(checked=int(time.time()), expires=body["expires"])
-            if release is None:
-                return self.save("withdrawn", **info)
-            target = release["version"]
-            if self.current and manifest.version(target) <= manifest.version(self.current):
-                require(not expected, "CHANGED")
-                return self.save("current", **info)
-            images = release["images"]
-            total = sum(i["bytes"] for i in images.values())
-            info.update(version=target, notes=release["notes"], total=total, token=token)
-            marker = self.folder / "verified.json"
-            if not expected:
-                # After reboot the signed receipt is not proof of current bytes.
-                # An explicit download request will verify cached files again.
-                return self.save("available", **info)
-            require(schedule.ready_clock(), "CLOCK")
-            # The confirmation is for this exact signed release. Invalidate the
-            # previous staging marker before reusing either of the two files.
-            occupied = sum(
-                min(transfer.size(self.folder / (k + ".gz")), v["bytes"]) for k, v in images.items()
-            )
-            transfer.space(self.folder, total - occupied)
-            marker.unlink(missing_ok=True)
-            base = 0
-            last = 0
-            for part in manifest.LIMITS:
+        # Only a user-confirmed download is resumable. Keep the worker lock;
+        # each attempt checks the signed channel again before opening a part.
+        waits = iter((2, 5, 10, 20, 30, 45) if expected else ())
+        while True:
+            try:
+                return self._attempt(expected)
+            except Exception as exc:
+                reason = error(exc)
+                delay = next(waits, None)
+                if not delay or reason not in ("DNS", "NETWORK", "TIMEOUT", "INCOMPLETE"):
+                    return self.save("error", code=reason)
+                self.save("checking", retry_after=delay, code=reason)
+                sleep(delay)
 
-                def progress(done, speed, verifying=False, part=part, base=base):
-                    nonlocal last
-                    now = time.monotonic()
-                    if verifying or now - last >= 1:
-                        last = now
-                        self.save(
-                            "verifying" if verifying else "downloading",
-                            part=part,
-                            done=base + done,
-                            speed=speed,
-                            **info,
-                        )
+    def _attempt(self, expected):
+        raw, body, token = self.fetch()
+        release = body["release"]
+        if expected:
+            require(expected == token and release, "CHANGED")
+        info = dict(checked=int(time.time()), expires=body["expires"])
+        if release is None:
+            return self.save("withdrawn", **info)
+        target = release["version"]
+        if self.current and manifest.version(target) <= manifest.version(self.current):
+            require(not expected, "CHANGED")
+            return self.save("current", **info)
+        images = release["images"]
+        total = sum(i["bytes"] for i in images.values())
+        info.update(version=target, notes=release["notes"], total=total, token=token)
+        marker = self.folder / "verified.json"
+        if not expected:
+            # After reboot the signed receipt is not proof of current bytes.
+            # An explicit download request will verify cached files again.
+            sizes = {k: v["bytes"] for k, v in images.items()}
+            return upkeep.decorate(self, self.save("available", download_bytes=sizes, **info))
+        require(schedule.ready_clock(), "CLOCK")
+        # The confirmation is for this exact signed release. Invalidate the
+        # previous staging marker before reusing either of the two files.
+        upkeep.check_space(self, images)
+        marker.unlink(missing_ok=True)
+        base = 0
+        last = 0
+        for part in manifest.LIMITS:
 
-                transfer.download(self.folder, release, part, progress)
-                base += images[part]["bytes"]
-            # Do not mark a withdrawn or superseded candidate ready.
-            require(self.fetch()[2] == token, "CHANGED")
-            atomic(marker, raw)
-            import handoff
+            def progress(done, speed, verifying=False, part=part, base=base):
+                nonlocal last
+                now = time.monotonic()
+                if verifying or now - last >= 1:
+                    last = now
+                    self.save(
+                        "verifying" if verifying else "downloading",
+                        part=part,
+                        done=base + done,
+                        speed=speed,
+                        **info,
+                    )
 
-            return self.save(
-                "verified",
-                done=total,
-                installable=bool(self.current and handoff.recovery_config(self.channel)),
-                **info,
-            )
-        except Exception as exc:
-            return self.save("error", code=error(exc))
+            transfer.download(self.folder, release, part, progress)
+            base += images[part]["bytes"]
+        # Do not mark a withdrawn or superseded candidate ready.
+        require(self.fetch()[2] == token, "CHANGED")
+        atomic(marker, raw)
+        import handoff
+
+        completed = self.save(
+            "verified",
+            done=total,
+            installable=bool(self.current and handoff.recovery_config(self.channel)),
+            **info,
+        )
+        return upkeep.decorate(self, completed)
 
     def request(self, req):
         require(type(req) is dict, "BAD_INPUT")
+        if req == {"op": "storage"}:
+            return upkeep.review(self)
+        if req.get("op") == "release" and set(req) == {"op", "token"}:
+            return upkeep.release(self, req["token"])
         if req == {"op": "status"}:
             return self.status()
         if req.get("op") == "install":
@@ -222,6 +239,7 @@ class Updater:
                     before.get("phase") == "available" and before.get("token") == req["token"],
                     "CHANGED",
                 )
+                require(not upkeep.decorate(self, before)["missing_mib"], "NO_SPACE")
             row = self.save("checking")
             if check:
                 return self.run()

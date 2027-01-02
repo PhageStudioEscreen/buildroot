@@ -206,7 +206,7 @@ class Store:
             self.content(meta, index, folder)
         return meta
 
-    def create(self, kind, name, items, capture, firmware, *, period=None, unchanged=None):
+    def create(self, kind, name, items, capture, firmware, *, period=None, unchanged=None, upgrade=None):
         require(0 < len(items) <= MAX_ITEMS, "LIMIT" if items else "EMPTY")
         require(isinstance(name, str) and len(name) <= 48 and (not name or name.isprintable()), "BAD_INPUT")
         if (
@@ -230,11 +230,13 @@ class Store:
             name=name,
             created=int(time.time()),
             firmware=firmware,
-            protected=False,
+            protected=upgrade is not None,
             period=period,
             items=[],
             bytes=0,
         )
+        if upgrade is not None:
+            meta["upgrade"] = upgrade
         with tempfile.TemporaryDirectory(dir=self.path, prefix=".creating-") as work:
             folder = Path(work)
             total = 0

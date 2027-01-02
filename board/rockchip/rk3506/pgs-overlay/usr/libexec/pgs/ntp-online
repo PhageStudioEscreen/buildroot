@@ -1,0 +1,57 @@
+#!/usr/bin/python3 -IB
+"""Re-resolve peers after late networking, without starting a second time service."""
+import fcntl
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import time
+
+LOCK = Path("/run/pgs-ntp-online")
+
+
+def managed():
+    pid = Path("/var/run/ntpd.pid").read_text().strip()
+    if pid.isdecimal() and int(pid) > 1 and Path("/proc", pid, "exe").samefile("/usr/sbin/ntpd"):
+        return pid
+    return None
+
+
+def refresh():
+    pid = managed()
+    if not pid:
+        return
+    fd = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "r+b") as guard:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            return
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        now = int(time.clock_gettime(time.CLOCK_BOOTTIME))
+        last = guard.read(32)
+        if last.isdigit() and now - int(last) < 300:
+            return
+        status = subprocess.check_output(
+            ["/usr/bin/ntpq", "-n", "-c", "rv 0 leap,stratum", "127.0.0.1"], text=True, timeout=5
+        )
+        # Leave an already selected peer alone even while ntpd is converging.
+        if not re.search(r"\bleap=11\b", status) or not re.search(r"\bstratum=16\b", status):
+            return
+        if managed() != pid:
+            return
+        guard.seek(0)
+        guard.write(str(now).encode())
+        guard.truncate()
+        guard.flush()
+        subprocess.run(["/etc/init.d/S99zntp", "restart"], check=True, timeout=15,
+                       env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
+
+
+if __name__ == "__main__":
+    try:
+        refresh()
+    except (OSError, subprocess.SubprocessError):
+        # Cold boot before S99, a simultaneous notification or a busy daemon.
+        # Never mark the clock as synced here; only ntpd can establish that.
+        pass

@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 import struct
 import sys
@@ -36,6 +37,34 @@ class Journal(unittest.TestCase):
         for p in (0, 2048, tx.BCB + 512, tx.JOURNAL[0] + tx.CAP):
             with self.assertRaisesRegex(Problem, "BAD_OFFSET"):
                 tx.store(self.fd, p, bytes(512))
+
+    def test_isolated_ota_entry_can_take_source_lock(self):
+        # Match the deployed -I interpreter. The service imports the package
+        # client lazily, even on boards without a custom source configuration.
+        for folder in ("userdata", "userdata/pgs", "userdata/pgs/backups",
+                       "userdata/pgs/cache", "userdata/pgs/apps", "userdata/pgs/system"):
+            (self.root / folder).mkdir(mode=0o700)
+        pkg = self.root / "usr/lib/pgs/tools/pgs_pkg"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").touch()
+        (pkg / "client.py").write_text(
+            "from contextlib import contextmanager\n"
+            "class Client:\n"
+            "    def __init__(self, root): self.root = root\n"
+            "    @contextmanager\n"
+            "    def locked(self):\n"
+            "        (self.root / 'locked').touch()\n"
+            "        yield\n"
+        )
+        entry = (lib.parents[1] / "bin/pgs-ota").read_text()
+        entry = entry.replace("/usr/libexec/pgs/", str(lib) + "/")
+        entry = entry.replace("/usr/lib/pgs/tools", str(pkg.parent))
+        probe = ("from pathlib import Path\nfrom catalog import Catalog\n"
+                 "with Catalog(Path.cwd()).guard(['sources']):\n"
+                 "    assert Path('locked').is_file()\n")
+        subprocess.run([sys.executable, "-IB", "-c",
+                        "__name__ = 'ota_test'\n" + entry + "\n" + probe],
+                       cwd=self.root, check=True, timeout=10)
 
     def test_journal_interrupted(self):
         os.pwrite(self.fd, b"vendor", 2048)

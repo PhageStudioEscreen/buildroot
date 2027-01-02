@@ -106,6 +106,90 @@ class Offline(unittest.TestCase):
         self.assertEqual(tx.chunk(self.misc, 32, tx.BCB), bytes(32))
         self.assertTrue(all(tx.chunk(self.misc, 512, p) == tx.seal(self.devices["boot"]) for p in tx.SEALS))
 
+    def test_cancel_interrupted_before_bcb_clear_requires_both_original_seals(self):
+        job = dict(device="board", history="000000000001-" + "a" * 16, target="0.9.7")
+        tx.save(self.misc, job, "cancelled")
+        os.pwrite(self.devices["boot"], self.data, 0)
+        with patch.object(tx, "identity", return_value="board"), patch.object(tx, "BASE", self.folder):
+            tx.store(self.misc, tx.SEALS[0], tx.seal(self.devices["boot"]))
+            with self.assertRaisesRegex(Problem, "BAD_SEAL"):
+                self.worker.install(self.misc, tx.read_journal(self.misc))
+            self.assertEqual(tx.chunk(self.misc, 32, tx.BCB), tx.RECOVER)
+            tx.store(self.misc, tx.SEALS[1], tx.seal(self.devices["boot"]))
+            self.worker.install(self.misc, tx.read_journal(self.misc))
+            self.assertEqual(tx.chunk(self.misc, 32, tx.BCB), bytes(32))
+            self.assertEqual(tx.read_journal(self.misc), job)
+
+    def test_full_diagnostic_volume_cannot_block_cancellation_or_rollback(self):
+        for phase in ("armed", "writing"):
+            job = dict(device="board", history="000000000001-" + "a" * 16, channel="stable",
+                       accepted=1, token="bad", source="0.9.6")
+            backup = self.folder / ("previous-" + job["history"])
+            if phase == "writing":
+                backup.mkdir()
+                for part in ("rootfs", "boot"):
+                    os.pwrite(self.devices[part], self.data, 0)
+                    job[part] = self.worker.backup_partition(part, backup)
+                    os.pwrite(self.devices[part], b"overwritten", 0)
+            tx.command(self.misc, tx.RECOVER)
+            tx.save(self.misc, job, phase)
+            with (patch.object(tx, "identity", return_value="board"), patch.object(tx, "BASE", self.folder),
+                  patch.object(Path, "read_text", return_value="stable"),
+                  patch.object(self.worker.handoff, "artifact", side_effect=Problem("CORRUPT")),
+                  patch.object(self.worker, "atomic", side_effect=OSError(28, "no space"))):
+                self.worker.install(self.misc, tx.read_journal(self.misc))
+            self.assertEqual(tx.chunk(self.misc, 32, tx.BCB), bytes(32))
+            expected = "rolled_back" if phase == "writing" else "cancelled"
+            self.assertEqual(tx.read_journal(self.misc)["phase"], expected)
+            if phase == "writing":
+                for part in ("rootfs", "boot"):
+                    self.assertEqual(tx.chunk(self.devices[part], len(self.data), 0), self.data)
+
+    def test_failed_staging_does_not_strand_a_partial_partition(self):
+        job = dict(device="board", history="000000000001-" + "a" * 16, channel="stable",
+                   source="0.9.6", target="0.9.7", profile="profile", official=hashlib.sha256(b"key").hexdigest())
+        tx.save(self.misc, job, "armed")
+        backup = self.folder / ("previous-" + job["history"])
+        other = self.folder / "previous-other"
+        other.mkdir()
+        (other / "boot.old").write_bytes(b"keep")
+
+        @contextmanager
+        def mount(*args):
+            yield
+
+        def fail(part, folder):
+            (folder / (part + ".partial")).write_bytes(self.data)
+            raise OSError(28, "user volume full")
+
+        w = self.worker
+        with (patch.object(w, "mounted", mount), patch.object(w.transfer, "space"),
+              patch.object(w, "read", side_effect=[b'{"version":"0.9.6"}', b"key"]),
+              patch.object(w, "system_rescue", return_value={}), patch.object(w, "verify_rescue"),
+              patch.object(w.preserve, "describe", return_value="profile"), patch.object(w.preserve, "copy"),
+              patch.object(w, "backup_partition", side_effect=fail), self.assertRaises(OSError)):
+            w.stage(self.misc, job, backup)
+        self.assertFalse(backup.exists())
+        self.assertEqual((other / "boot.old").read_bytes(), b"keep")
+        self.assertEqual(tx.read_journal(self.misc)["phase"], "armed")
+
+        # One journal copy can already say writing even if save() raises.
+        # Never discard the validated pair once publication has started.
+        write = tx.store
+        def cut(fd, pos, data):
+            if pos == tx.JOURNAL[1]:
+                raise OSError("power loss")
+            write(fd, pos, data)
+        with (patch.object(w, "mounted", mount), patch.object(w.transfer, "space"),
+              patch.object(w, "read", side_effect=[b'{"version":"0.9.6"}', b"key"]),
+              patch.object(w, "system_rescue", return_value={}), patch.object(w, "verify_rescue"),
+              patch.object(w.preserve, "describe", return_value="profile"), patch.object(w.preserve, "copy"),
+              patch.object(tx, "store", cut), patch.object(os, "sync"), self.assertRaises(OSError)):
+            w.stage(self.misc, job, backup)
+        self.assertEqual(tx.read_journal(self.misc)["phase"], "writing")
+        for part in ("rootfs", "boot"):
+            self.assertEqual(hashlib.sha256((backup / (part + ".old")).read_bytes()).hexdigest(), job[part])
+
     def test_corrupt_backup_prevents_both_writes(self):
         job = {}
         for part in ("rootfs", "boot"):

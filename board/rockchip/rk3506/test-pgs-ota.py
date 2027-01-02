@@ -259,6 +259,32 @@ class Cases(unittest.TestCase):
             self.assertEqual(self.u.run(token)["code"], "CHANGED")
         self.assertFalse((self.folder / "verified.json").exists())
 
+    def test_download_retries_only_transient_errors_and_rechecks_consent(self):
+        token = self.check()["token"]
+        withdrawn = self.sign(dict(self.body, sequence=26, release=None))
+        with (
+            patch.object(transfer, "channel", side_effect=[self.raw, withdrawn]),
+            patch.object(transfer, "download", side_effect=Problem("TIMEOUT")) as download,
+            patch.object(updater, "sleep") as pause,
+        ):
+            self.assertEqual(self.u.run(token)["code"], "CHANGED")
+            pause.assert_called_once()
+            download.assert_called_once()
+        self.assertFalse((self.folder / "verified.json").exists())
+
+    def test_bounded_retries_and_no_replay_of_other_operations(self):
+        token = self.check()["token"]
+        for reason in ("TLS", "CORRUPT", "BAD_RANGE", "BAD_SIGNATURE", "NO_SPACE"):
+            with patch.object(transfer, "channel", side_effect=Problem(reason)), patch.object(updater, "sleep") as pause:
+                self.assertEqual(self.u.run(token)["code"], reason)
+                pause.assert_not_called()
+        with patch.object(transfer, "channel", side_effect=Problem("DNS")), patch.object(updater, "sleep") as pause:
+            self.assertEqual(self.u.run()["code"], "DNS")
+            pause.assert_not_called()
+            self.assertEqual(self.u.run(token)["code"], "DNS")
+            self.assertGreater(pause.call_count, 0)
+            self.assertLessEqual(pause.call_count, 8)
+
     def test_https_download(self):
         cert = self.root / "tls.crt"
         tls = self.root / "tls.key"
@@ -283,6 +309,8 @@ class Cases(unittest.TestCase):
         blobs = self.blobs
         raw = self.raw
 
+        interrupted = False
+
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
@@ -290,6 +318,7 @@ class Cases(unittest.TestCase):
                 pass
 
             def do_GET(self):
+                nonlocal interrupted
                 requests.append(self.headers.get("Range"))
                 data = (
                     raw
@@ -306,6 +335,11 @@ class Cases(unittest.TestCase):
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("ETag", etag)
                 self.end_headers()
+                if data == blobs["rootfs"] and not interrupted:
+                    interrupted = True
+                    self.wfile.write(data[:1234])
+                    self.close_connection = True
+                    return
                 self.wfile.write(data)
 
         with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -323,10 +357,6 @@ class Cases(unittest.TestCase):
                     args = args[:2] + ["--cacert", str(cert)] + args[2:]
                 return popen(args, **kwargs)
 
-            atomic(self.folder / "rootfs.gz", blobs["rootfs"][:1234])
-            atomic(
-                self.folder / "rootfs.json", encode(dict(sha256=digest(blobs["rootfs"]), etag='"fixed"'))
-            )
             try:
                 with (
                     patch.object(manifest, "BASE", url),
@@ -336,9 +366,11 @@ class Cases(unittest.TestCase):
                 ):
                     row = self.u.request(dict(op="check"))
                     self.assertEqual(row["phase"], "available", row)
-                    result = self.u.run(row["token"])
+                    with patch.object(updater, "sleep") as pause:
+                        result = self.u.run(row["token"])
                     self.assertEqual(result["phase"], "verified", result)
-                    self.assertEqual(requests, [None, None, None, "bytes=1234-", None])
+                    pause.assert_called_once()
+                    self.assertEqual(requests, [None, None, None, None, None, "bytes=1234-", None])
                     self.assertEqual((self.folder / "verified.json").read_bytes(), raw)
                     self.assertEqual((self.folder / "rootfs.gz").read_bytes(), blobs["rootfs"])
             finally:
