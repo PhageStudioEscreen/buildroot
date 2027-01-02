@@ -64,6 +64,29 @@ esac''')
     def log(self):
         return (self.root / "log").read_text()
 
+    def test_module_indexes_use_buildroot_tool_on_final_tree(self):
+        hook = OVERLAY.parent / "index-pgs-modules.sh"
+        target = self.root / "image"
+        tree = target / "usr/lib/modules/6.1.99"
+        tree.mkdir(parents=True)
+        (target / "lib").symlink_to("usr/lib")
+        (tree / "modules.order").write_text("kernel/drivers/uart-hid.ko\n")
+        (tree / "modules.dep").write_text("stale\n")
+        host = self.root / "host"
+        (host / "sbin").mkdir(parents=True)
+        self.fake("host/sbin/depmod", '''set -eu
+test "$1" = -b && test "$2" = "$FIX/image" && test "$3" = 6.1.99 || exit 1
+echo generated > "$2/lib/modules/$3/modules.dep"
+if [ -z "${SKIP_ALIAS:-}" ]; then echo generated > "$2/lib/modules/$3/modules.alias"; fi''')
+        env = dict(self.env, HOST_DIR=str(host))
+        missing = subprocess.run([hook, target], env=dict(env, SKIP_ALIAS="1"), capture_output=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(b"modules.alias", missing.stderr)
+        (tree / "modules.dep").write_text("stale\n")
+        subprocess.run([hook, target], env=env, check=True)
+        self.assertEqual((tree / "modules.dep").read_text(), "generated\n")
+        self.assertEqual((tree / "modules.alias").read_text(), "generated\n")
+
     def test_restore_only_after_user_storage(self):
         self.install("etc/init.d/S07pgs-restore")
         (self.root/"usr/bin").mkdir()
